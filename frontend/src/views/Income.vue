@@ -1,0 +1,661 @@
+<template>
+  <div class="income-page">
+    <el-card>
+      <template #header>
+        <div style="display: flex; justify-content: space-between; align-items: center">
+          <span>电费收入管理</span>
+          <div>
+            <el-button @click="downloadTemplate">
+              <el-icon><Download /></el-icon>
+              下载模板
+            </el-button>
+            <el-button type="warning" @click="showImportDialog">
+              <el-icon><Upload /></el-icon>
+              Excel导入
+            </el-button>
+            <el-button type="primary" @click="showAddDialog">
+              <el-icon><Plus /></el-icon>
+              添加收入记录
+            </el-button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 筛选条件 -->
+      <el-form :inline="true" :model="filterForm" style="margin-bottom: 20px">
+        <el-form-item label="小区">
+          <el-select v-model="filterForm.community_id" placeholder="选择小区" clearable @change="loadData" style="width: 200px">
+            <el-option
+              v-for="comm in communities"
+              :key="comm.id"
+              :label="comm.name"
+              :value="comm.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="收入类型">
+          <el-select v-model="filterForm.income_type" placeholder="选择类型" clearable @change="loadData" style="width: 180px">
+            <el-option
+              v-for="type in incomeTypes.default_types"
+              :key="type.value"
+              :label="type.label"
+              :value="type.value"
+            >
+              <span>{{ type.icon }} {{ type.label }}</span>
+            </el-option>
+          </el-select>
+        </el-form-item>
+        <el-form-item label="时间范围">
+          <el-date-picker
+            v-model="dateRange"
+            type="monthrange"
+            range-separator="至"
+            start-placeholder="开始月份"
+            end-placeholder="结束月份"
+            format="YYYY-MM"
+            value-format="YYYY-MM-DD"
+            @change="loadData"
+          />
+        </el-form-item>
+      </el-form>
+
+      <el-table :data="incomes" stripe v-loading="loading">
+        <el-table-column prop="record_date" label="记录日期" width="120" />
+        <el-table-column prop="community_name" label="所属小区" width="120" />
+        <el-table-column prop="income_type" label="收入类型" width="150">
+          <template #default="{ row }">
+            {{ getTypeIcon(row.income_type) }} {{ row.income_type }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="customer_name" label="客户名称" width="150" />
+        <el-table-column prop="consumption" label="用电量(kWh)" width="120" align="right">
+          <template #default="{ row }">
+            {{ row.consumption ? row.consumption.toFixed(2) : '-' }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="amount" label="收入金额(元)" width="120" align="right">
+          <template #default="{ row }">
+            <el-tag type="success">{{ row.amount.toFixed(2) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" label="说明" show-overflow-tooltip />
+        <el-table-column label="操作" width="180" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" @click="showEditDialog(row)">编辑</el-button>
+            <el-popconfirm title="确定删除吗？" @confirm="handleDelete(row.id)">
+              <template #reference>
+                <el-button size="small" type="danger">删除</el-button>
+              </template>
+            </el-popconfirm>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <!-- 分页组件 -->
+      <div style="margin-top: 20px; display: flex; justify-content: space-between; align-items: center">
+        <el-pagination
+          v-model:current-page="pagination.page"
+          v-model:page-size="pagination.page_size"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="pagination.total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @size-change="handleSizeChange"
+          @current-change="handlePageChange"
+        />
+      </div>
+
+      <!-- 统计汇总 -->
+      <div style="margin-top: 20px; padding: 15px; background: #f5f7fa; border-radius: 4px">
+        <el-row :gutter="20">
+          <el-col :span="6">
+            <el-statistic title="总记录数" :value="pagination.total" />
+          </el-col>
+          <el-col :span="6">
+            <el-statistic title="当前页总金额(元)" :value="totalAmount" :precision="2" />
+          </el-col>
+          <el-col :span="6">
+            <el-statistic title="当前页总用电量(kWh)" :value="totalConsumption" :precision="2" />
+          </el-col>
+          <el-col :span="6">
+            <el-statistic title="平均单价(元/kWh)" :value="avgUnitPrice" :precision="2" />
+          </el-col>
+        </el-row>
+      </div>
+    </el-card>
+
+    <!-- 添加/编辑对话框 -->
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="600px">
+      <el-form :model="formData" :rules="rules" ref="formRef" label-width="110px">
+        <el-form-item label="所属小区" prop="community_id">
+          <el-select v-model="formData.community_id" placeholder="请选择小区" style="width: 100%">
+            <el-option
+              v-for="comm in communities"
+              :key="comm.id"
+              :label="comm.name"
+              :value="comm.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="记录日期" prop="record_date">
+          <el-date-picker
+            v-model="formData.record_date"
+            type="month"
+            placeholder="选择月份"
+            format="YYYY-MM"
+            value-format="YYYY-MM-01"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="收入类型" prop="income_type">
+          <el-select v-model="formData.income_type" placeholder="请选择类型" style="width: 100%">
+            <el-option
+              v-for="type in incomeTypes.default_types"
+              :key="type.value"
+              :label="type.label"
+              :value="type.value"
+            >
+              <span>{{ type.icon }} {{ type.label }}</span>
+            </el-option>
+          </el-select>
+        </el-form-item>
+        <el-form-item label="客户名称">
+          <el-input v-model="formData.customer_name" placeholder="如：5号商铺、张三" />
+        </el-form-item>
+        <el-form-item label="关联电表">
+          <el-select v-model="formData.meter_id" placeholder="可选" clearable filterable style="width: 100%">
+            <el-option
+              v-for="meter in meters"
+              :key="meter.id"
+              :label="`${meter.meter_no} - ${meter.location}`"
+              :value="meter.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="用电量(kWh)">
+          <el-input-number v-model="formData.consumption" :min="0" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="单价(元/kWh)">
+          <el-input-number v-model="formData.unit_price" :min="0" :precision="3" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="收入金额(元)" prop="amount">
+          <el-input-number v-model="formData.amount" :min="0" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="formData.description" type="textarea" :rows="3" placeholder="请输入说明" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="handleSubmit">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- Excel导入对话框 -->
+    <el-dialog v-model="importDialogVisible" title="Excel批量导入" width="900px">
+      <el-steps :active="importStep" finish-status="success" style="margin-bottom: 20px">
+        <el-step title="上传文件" />
+        <el-step title="预览数据" />
+        <el-step title="导入完成" />
+      </el-steps>
+
+      <!-- Step 1: 上传文件 -->
+      <div v-if="importStep === 0">
+        <el-alert
+          title="导入说明"
+          type="info"
+          :closable="false"
+          style="margin-bottom: 20px"
+        >
+          <p>1. 点击"下载模板"获取Excel导入模板</p>
+          <p>2. 按模板格式填写收入数据</p>
+          <p>3. 上传填写好的Excel文件进行导入</p>
+        </el-alert>
+
+        <el-upload
+          ref="uploadRef"
+          drag
+          :auto-upload="false"
+          :limit="1"
+          :on-change="handleFileChange"
+          accept=".xlsx,.xls"
+        >
+          <el-icon class="el-icon--upload"><upload-filled /></el-icon>
+          <div class="el-upload__text">
+            拖拽文件到此处或 <em>点击上传</em>
+          </div>
+          <template #tip>
+            <div class="el-upload__tip">仅支持xlsx/xls文件，单次最多上传1个文件</div>
+          </template>
+        </el-upload>
+      </div>
+
+      <!-- Step 2: 预览数据 -->
+      <div v-if="importStep === 1">
+        <el-alert
+          :title="`数据验证完成：共${previewData.total}条，有效${previewData.valid}条，无效${previewData.invalid}条`"
+          :type="previewData.invalid > 0 ? 'warning' : 'success'"
+          :closable="false"
+          style="margin-bottom: 20px"
+        />
+
+        <el-table
+          :data="previewData.records"
+          max-height="400"
+          border
+          style="width: 100%"
+        >
+          <el-table-column prop="row_num" label="行号" width="70" align="center" />
+          <el-table-column prop="community_name" label="小区" width="100" />
+          <el-table-column prop="record_date" label="日期" width="110" />
+          <el-table-column prop="income_type" label="类型" width="120" />
+          <el-table-column prop="customer_name" label="客户" width="120" />
+          <el-table-column prop="amount" label="金额" width="100" align="right">
+            <template #default="{ row }">
+              {{ row.amount.toFixed(2) }}
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="80" align="center">
+            <template #default="{ row }">
+              <el-tag :type="row.valid ? 'success' : 'danger'">
+                {{ row.valid ? '有效' : '无效' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="errors" label="错误信息" min-width="200">
+            <template #default="{ row }">
+              <div v-if="row.errors.length > 0" style="color: #f56c6c">
+                <div v-for="(err, idx) in row.errors" :key="idx">• {{ err }}</div>
+              </div>
+              <span v-else style="color: #67c23a">✓ 验证通过</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+
+      <!-- Step 3: 导入完成 -->
+      <div v-if="importStep === 2">
+        <el-result
+          :icon="importResult.success >= importResult.failed ? 'success' : 'warning'"
+          :title="importResult.success >= importResult.failed ? '导入成功！' : '部分导入失败'"
+        >
+          <template #sub-title>
+            <p>成功导入：{{ importResult.success }} 条</p>
+            <p v-if="importResult.failed > 0">失败：{{ importResult.failed }} 条</p>
+          </template>
+          <template #extra>
+            <div v-if="importResult.errors.length > 0" style="max-height: 200px; overflow-y: auto; text-align: left">
+              <el-alert type="error" :closable="false" style="margin-top: 20px">
+                <template #title>错误详情</template>
+                <div v-for="(err, idx) in importResult.errors" :key="idx">
+                  {{ err }}
+                </div>
+              </el-alert>
+            </div>
+          </template>
+        </el-result>
+      </div>
+
+      <template #footer>
+        <div v-if="importStep === 0">
+          <el-button @click="importDialogVisible = false">取消</el-button>
+          <el-button type="primary" @click="handlePreviewImport" :loading="uploadLoading">
+            下一步：预览数据
+          </el-button>
+        </div>
+        <div v-if="importStep === 1">
+          <el-button @click="importStep = 0">上一步</el-button>
+          <el-button type="primary" @click="handleConfirmImport" :loading="importLoading">
+            确认导入
+          </el-button>
+        </div>
+        <div v-if="importStep === 2">
+          <el-button type="primary" @click="handleImportComplete">完成</el-button>
+        </div>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { ref, onMounted, computed } from 'vue'
+import { ElMessage } from 'element-plus'
+import { communityApi, meterApi, incomeApi } from '@/api'
+import { Plus, Download, Upload, UploadFilled } from '@element-plus/icons-vue'
+
+const loading = ref(false)
+const incomes = ref([])
+const communities = ref([])
+const meters = ref([])
+const incomeTypes = ref({ default_types: [], used_types: [] })
+const dialogVisible = ref(false)
+const dialogTitle = ref('添加收入记录')
+const isEdit = ref(false)
+const editId = ref(null)
+const formRef = ref(null)
+const dateRange = ref(null)
+
+// 分页状态
+const pagination = ref({
+  page: 1,
+  page_size: 50,
+  total: 0,
+  total_pages: 0,
+  has_prev: false,
+  has_next: false
+})
+
+const filterForm = ref({
+  community_id: null,
+  income_type: null
+})
+
+const formData = ref({
+  community_id: null,
+  record_date: '',
+  income_type: '',
+  customer_name: '',
+  meter_id: null,
+  consumption: 0,
+  unit_price: 0,
+  amount: 0,
+  description: ''
+})
+
+const rules = {
+  community_id: [{ required: true, message: '请选择小区', trigger: 'change' }],
+  record_date: [{ required: true, message: '请选择日期', trigger: 'change' }],
+  income_type: [{ required: true, message: '请选择类型', trigger: 'change' }],
+  amount: [{ required: true, message: '请输入金额', trigger: 'blur' }]
+}
+
+const totalAmount = computed(() => {
+  return incomes.value.reduce((sum, item) => sum + item.amount, 0)
+})
+
+const totalConsumption = computed(() => {
+  return incomes.value.reduce((sum, item) => sum + (item.consumption || 0), 0)
+})
+
+const avgUnitPrice = computed(() => {
+  return totalConsumption.value > 0 ? totalAmount.value / totalConsumption.value : 0
+})
+
+const loadCommunities = async () => {
+  try {
+    // 加载所有小区，不分页（用于下拉选择）
+    const result = await communityApi.list({ page_size: 200 })
+    if (result.success) {
+      communities.value = result.data
+    }
+  } catch (error) {
+    console.error('加载小区列表失败:', error)
+  }
+}
+
+const loadMeters = async () => {
+  try {
+    // 加载所有电表，不分页（用于下拉选择）
+    const result = await meterApi.list({ page_size: 500 })
+    if (result.success) {
+      meters.value = result.data
+    }
+  } catch (error) {
+    console.error('加载电表列表失败:', error)
+  }
+}
+
+const loadIncomeTypes = async () => {
+  try {
+    const result = await incomeApi.getTypes()
+    if (result.success) {
+      incomeTypes.value = result.data
+    }
+  } catch (error) {
+    console.error('加载收入类型失败:', error)
+  }
+}
+
+const loadData = async () => {
+  loading.value = true
+  try {
+    const params = {
+      community_id: filterForm.value.community_id,
+      income_type: filterForm.value.income_type,
+      page: pagination.value.page,
+      page_size: pagination.value.page_size
+    }
+
+    if (dateRange.value && dateRange.value.length === 2) {
+      params.start_date = dateRange.value[0]
+      params.end_date = dateRange.value[1]
+    }
+
+    const result = await incomeApi.list(params)
+    if (result.success) {
+      incomes.value = result.data
+      if (result.pagination) {
+        pagination.value = result.pagination
+      }
+    }
+  } catch (error) {
+    ElMessage.error('加载数据失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+const handlePageChange = (page) => {
+  pagination.value.page = page
+  loadData()
+}
+
+const handleSizeChange = (size) => {
+  pagination.value.page_size = size
+  pagination.value.page = 1
+  loadData()
+}
+
+const getTypeIcon = (type) => {
+  const typeObj = incomeTypes.value.default_types.find(t => t.value === type)
+  return typeObj ? typeObj.icon : '📋'
+}
+
+const showAddDialog = () => {
+  isEdit.value = false
+  dialogTitle.value = '添加收入记录'
+  formData.value = {
+    community_id: null,
+    record_date: '',
+    income_type: '',
+    customer_name: '',
+    meter_id: null,
+    consumption: 0,
+    unit_price: 0,
+    amount: 0,
+    description: ''
+  }
+  dialogVisible.value = true
+}
+
+const showEditDialog = (row) => {
+  isEdit.value = true
+  editId.value = row.id
+  dialogTitle.value = '编辑收入记录'
+  formData.value = { ...row }
+  dialogVisible.value = true
+}
+
+const handleSubmit = async () => {
+  const valid = await formRef.value.validate()
+  if (!valid) return
+
+  try {
+    let result
+    if (isEdit.value) {
+      result = await incomeApi.update(editId.value, formData.value)
+    } else {
+      result = await incomeApi.create(formData.value)
+    }
+
+    if (result.success) {
+      ElMessage.success(result.message || '操作成功')
+      dialogVisible.value = false
+      loadData()
+    } else {
+      ElMessage.error(result.message || '操作失败')
+    }
+  } catch (error) {
+    ElMessage.error('操作失败')
+  }
+}
+
+const handleDelete = async (id) => {
+  try {
+    const result = await incomeApi.delete(id)
+    if (result.success) {
+      ElMessage.success('删除成功')
+      loadData()
+    } else {
+      ElMessage.error(result.message || '删除失败')
+    }
+  } catch (error) {
+    ElMessage.error('删除失败')
+  }
+}
+
+// Excel导入相关
+const importDialogVisible = ref(false)
+const importStep = ref(0)
+const uploadRef = ref(null)
+const uploadLoading = ref(false)
+const importLoading = ref(false)
+const uploadedFile = ref(null)
+const previewData = ref({
+  total: 0,
+  valid: 0,
+  invalid: 0,
+  communities: {},
+  records: []
+})
+const importResult = ref({
+  success: 0,
+  failed: 0,
+  errors: []
+})
+
+const downloadTemplate = async () => {
+  try {
+    const response = await incomeApi.downloadTemplate()
+    // 创建下载链接
+    const url = window.URL.createObjectURL(new Blob([response]))
+    const link = document.createElement('a')
+    link.href = url
+    link.setAttribute('download', '收入数据导入模板.xlsx')
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    window.URL.revokeObjectURL(url)
+    ElMessage.success('模板下载成功')
+  } catch (error) {
+    ElMessage.error('模板下载失败')
+  }
+}
+
+const showImportDialog = () => {
+  importStep.value = 0
+  uploadedFile.value = null
+  previewData.value = { total: 0, valid: 0, invalid: 0, communities: {}, records: [] }
+  importResult.value = { success: 0, failed: 0, errors: [] }
+  importDialogVisible.value = true
+}
+
+const handleFileChange = (file) => {
+  uploadedFile.value = file.raw
+}
+
+const handlePreviewImport = async () => {
+  if (!uploadedFile.value) {
+    ElMessage.warning('请先选择文件')
+    return
+  }
+
+  uploadLoading.value = true
+  try {
+    const formData = new FormData()
+    formData.append('file', uploadedFile.value)
+
+    const result = await incomeApi.previewExcelImport(formData)
+
+    if (result.success) {
+      previewData.value = result.data
+      importStep.value = 1
+
+      if (result.data.invalid > 0) {
+        ElMessage.warning(`有${result.data.invalid}条无效数据，请检查`)
+      } else {
+        ElMessage.success('数据验证通过，可以导入')
+      }
+    } else {
+      ElMessage.error(result.message || '文件解析失败')
+    }
+  } catch (error) {
+    ElMessage.error('文件上传失败')
+    console.error(error)
+  } finally {
+    uploadLoading.value = false
+  }
+}
+
+const handleConfirmImport = async () => {
+  // 检查是否有有效数据
+  const validRecords = previewData.value.records.filter(r => r.valid)
+  if (validRecords.length === 0) {
+    ElMessage.warning('没有有效数据可导入')
+    return
+  }
+
+  importLoading.value = true
+  try {
+    const result = await incomeApi.importExcelData({
+      records: validRecords
+    })
+
+    if (result.success) {
+      importResult.value = result.results
+      importStep.value = 2
+
+      if (result.results.failed === 0) {
+        ElMessage.success('全部导入成功')
+      } else {
+        ElMessage.warning('部分导入失败，请查看详情')
+      }
+    } else {
+      ElMessage.error(result.message || '导入失败')
+    }
+  } catch (error) {
+    ElMessage.error('导入失败')
+    console.error(error)
+  } finally {
+    importLoading.value = false
+  }
+}
+
+const handleImportComplete = () => {
+  importDialogVisible.value = false
+  pagination.value.page = 1  // 重置到第一页
+  loadData()  // 重新加载数据
+}
+
+onMounted(() => {
+  loadCommunities()
+  loadMeters()
+  loadIncomeTypes()
+  loadData()
+})
+</script>
+
+<style scoped>
+.income-page {
+  padding: 20px;
+}
+</style>

@@ -1,0 +1,306 @@
+\n\n# 新增净负担分析API\n@bp.route('/net-burden', methods=['GET'])\ndef get_net_burden():\n    pass
+from flask import Blueprint, request, jsonify
+from app import db
+from app.models import IncomeRecord, Community, Meter, PowerRecord
+from datetime import datetime
+from sqlalchemy import func
+
+bp = Blueprint('income', __name__)
+
+
+@bp.route('/', methods=['GET'])
+def list_incomes():
+    """获取收入记录列表"""
+    community_id = request.args.get('community_id', type=int)
+    start_date = request.args.get('start_date')
+    end_date = request.args.get('end_date')
+    income_type = request.args.get('income_type')
+
+    query = IncomeRecord.query
+
+    if community_id:
+        query = query.filter_by(community_id=community_id)
+    if start_date:
+        query = query.filter(IncomeRecord.record_date >= start_date)
+    if end_date:
+        query = query.filter(IncomeRecord.record_date <= end_date)
+    if income_type:
+        query = query.filter_by(income_type=income_type)
+
+    incomes = query.order_by(IncomeRecord.record_date.desc()).all()
+
+    return jsonify({
+        'success': True,
+        'data': [income.to_dict() for income in incomes]
+    })
+
+
+@bp.route('/<int:income_id>', methods=['GET'])
+def get_income(income_id):
+    """获取单条收入记录"""
+    income = IncomeRecord.query.get(income_id)
+    if not income:
+        return jsonify({'success': False, 'message': '记录不存在'}), 404
+
+    return jsonify({
+        'success': True,
+        'data': income.to_dict()
+    })
+
+
+@bp.route('/', methods=['POST'])
+def create_income():
+    """创建收入记录"""
+    data = request.get_json()
+
+    # 验证必需字段
+    required_fields = ['community_id', 'record_date', 'income_type', 'amount']
+    for field in required_fields:
+        if field not in data:
+            return jsonify({'success': False, 'message': f'缺少必需字段: {field}'}), 400
+
+    # 验证小区是否存在
+    community = Community.query.get(data['community_id'])
+    if not community:
+        return jsonify({'success': False, 'message': '小区不存在'}), 400
+
+    # 验证电表是否存在（如果提供）
+    if data.get('meter_id'):
+        meter = Meter.query.get(data['meter_id'])
+        if not meter:
+            return jsonify({'success': False, 'message': '电表不存在'}), 400
+
+    try:
+        # 解析日期
+        record_date = datetime.strptime(data['record_date'], '%Y-%m-%d').date()
+
+        income = IncomeRecord(
+            community_id=data['community_id'],
+            record_date=record_date,
+            income_type=data['income_type'],
+            amount=float(data['amount']),
+            meter_id=data.get('meter_id'),
+            consumption=float(data.get('consumption', 0) or 0),
+            unit_price=float(data.get('unit_price', 0) or 0),
+            customer_name=data.get('customer_name', ''),
+            description=data.get('description', '')
+        )
+
+        db.session.add(income)
+        db.session.commit()
+
+        return jsonify({
+            'success': True,
+            'message': '创建成功',
+            'data': income.to_dict()
+        }), 201
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@bp.route('/<int:income_id>', methods=['PUT'])
+def update_income(income_id):
+    """更新收入记录"""
+    income = IncomeRecord.query.get(income_id)
+    if not income:
+        return jsonify({'success': False, 'message': '记录不存在'}), 404
+
+    data = request.get_json()
+
+    try:
+        if 'record_date' in data:
+            income.record_date = datetime.strptime(data['record_date'], '%Y-%m-%d').date()
+        if 'income_type' in data:
+            income.income_type = data['income_type']
+        if 'amount' in data:
+            income.amount = float(data['amount'])
+        if 'meter_id' in data:
+            income.meter_id = data['meter_id']
+        if 'consumption' in data:
+            income.consumption = float(data['consumption'] or 0)
+        if 'unit_price' in data:
+            income.unit_price = float(data['unit_price'] or 0)
+        if 'customer_name' in data:
+            income.customer_name = data['customer_name']
+        if 'description' in data:
+            income.description = data['description']
+
+        db.session.commit()
+
+        return jsonify({
+            'success': True,
+            'message': '更新成功',
+            'data': income.to_dict()
+        })
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@bp.route('/<int:income_id>', methods=['DELETE'])
+def delete_income(income_id):
+    """删除收入记录"""
+    income = IncomeRecord.query.get(income_id)
+    if not income:
+        return jsonify({'success': False, 'message': '记录不存在'}), 404
+
+    try:
+        db.session.delete(income)
+        db.session.commit()
+
+        return jsonify({
+            'success': True,
+            'message': '删除成功'
+        })
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@bp.route('/types', methods=['GET'])
+def get_income_types():
+    """获取收入类型列表"""
+    # 预定义的收入类型
+    default_types = [
+        {'value': '商铺用电', 'label': '商铺用电', 'icon': '🏪'},
+        {'value': '充电桩', 'label': '充电桩', 'icon': '🔌'},
+        {'value': '快递柜', 'label': '快递柜', 'icon': '📦'},
+        {'value': '业主特殊用电', 'label': '业主特殊用电（婚丧嫁娶等）', 'icon': '🎊'},
+        {'value': '广告位用电', 'label': '广告位用电', 'icon': '📺'},
+        {'value': '其他', 'label': '其他', 'icon': '📋'}
+    ]
+
+    # 从数据库获取已使用的类型
+    used_types = db.session.query(IncomeRecord.income_type).distinct().all()
+    used_types = [t[0] for t in used_types]
+
+    return jsonify({
+        'success': True,
+        'data': {
+            'default_types': default_types,
+            'used_types': used_types
+        }
+    })
+
+
+@bp.route('/summary', methods=['GET'])
+def get_income_summary():
+    """获取收入汇总统计"""
+    community_id = request.args.get('community_id', type=int)
+    start_date = request.args.get('start_date')
+    end_date = request.args.get('end_date')
+
+    if not community_id:
+        return jsonify({'success': False, 'message': '缺少小区ID'}), 400
+
+    query = IncomeRecord.query.filter_by(community_id=community_id)
+
+    if start_date:
+        query = query.filter(IncomeRecord.record_date >= start_date)
+    if end_date:
+        query = query.filter(IncomeRecord.record_date <= end_date)
+
+    incomes = query.all()
+
+    # 总收入
+    total_income = sum(income.amount for income in incomes)
+
+    # 按类型统计
+    type_summary = {}
+    for income in incomes:
+        if income.income_type not in type_summary:
+            type_summary[income.income_type] = {
+                'count': 0,
+                'amount': 0,
+                'consumption': 0
+            }
+
+        type_summary[income.income_type]['count'] += 1
+        type_summary[income.income_type]['amount'] += income.amount
+        if income.consumption:
+            type_summary[income.income_type]['consumption'] += income.consumption
+
+    # 月度趋势
+    monthly_trend = {}
+    for income in incomes:
+        month_key = income.record_date.strftime('%Y-%m')
+        if month_key not in monthly_trend:
+            monthly_trend[month_key] = 0
+        monthly_trend[month_key] += income.amount
+
+    monthly_data = [
+        {'month': month, 'amount': amount}
+        for month, amount in sorted(monthly_trend.items())
+    ]
+
+    return jsonify({
+        'success': True,
+        'data': {
+            'total_income': total_income,
+            'total_count': len(incomes),
+            'type_summary': type_summary,
+            'monthly_trend': monthly_data
+        }
+    })
+
+
+@bp.route('/batch', methods=['POST'])
+def create_incomes_batch():
+    """批量创建收入记录"""
+    data = request.get_json()
+    incomes_data = data.get('incomes', [])
+
+    if not incomes_data:
+        return jsonify({'success': False, 'message': '没有提供收入数据'}), 400
+
+    results = {
+        'success': 0,
+        'failed': 0,
+        'errors': []
+    }
+
+    try:
+        for item in incomes_data:
+            try:
+                # 验证小区
+                community = Community.query.get(item['community_id'])
+                if not community:
+                    results['failed'] += 1
+                    results['errors'].append(f"记录 {item.get('customer_name', 'unknown')}: 小区不存在")
+                    continue
+
+                record_date = datetime.strptime(item['record_date'], '%Y-%m-%d').date()
+
+                income = IncomeRecord(
+                    community_id=item['community_id'],
+                    record_date=record_date,
+                    income_type=item['income_type'],
+                    amount=float(item['amount']),
+                    meter_id=item.get('meter_id'),
+                    consumption=float(item.get('consumption', 0) or 0),
+                    unit_price=float(item.get('unit_price', 0) or 0),
+                    customer_name=item.get('customer_name', ''),
+                    description=item.get('description', '')
+                )
+
+                db.session.add(income)
+                results['success'] += 1
+
+            except Exception as e:
+                results['failed'] += 1
+                results['errors'].append(f"记录 {item.get('customer_name', 'unknown')}: {str(e)}")
+
+        db.session.commit()
+
+        return jsonify({
+            'success': True,
+            'results': results
+        })
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 500
