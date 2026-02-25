@@ -240,10 +240,8 @@
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import axios from 'axios'
+import { communityApi, reportApi, analysisApi } from '@/api'
 import { Refresh, Download, Calendar } from '@element-plus/icons-vue'
-
-const API_BASE_URL = 'http://127.0.0.1:5000/api'
 
 // 数据
 const loading = ref(false)
@@ -266,9 +264,9 @@ const avgCostPerSqm = computed(() => {
 // 加载小区列表
 const loadCommunities = async () => {
   try {
-    const response = await axios.get(`${API_BASE_URL}/community/?page_size=100`)
-    if (response.data.success) {
-      communities.value = response.data.data
+    const response = await communityApi.list({ page_size: 100 })
+    if (response.success) {
+      communities.value = response.data
     }
   } catch (error) {
     console.error('加载小区列表失败:', error)
@@ -289,14 +287,14 @@ const generateReport = async () => {
     }
 
     console.log('生成报表参数:', params)
-    const response = await axios.get(`${API_BASE_URL}/report/summary`, { params })
-    console.log('报表响应:', response.data)
+    const response = await reportApi.generate(params)
+    console.log('报表响应:', response)
 
-    if (response.data.success) {
-      reportData.value = response.data.data
+    if (response.success) {
+      reportData.value = response.data
       ElMessage.success('报表生成成功')
     } else {
-      ElMessage.error(response.data.message || '生成报表失败')
+      ElMessage.error(response.message || '生成报表失败')
     }
   } catch (error) {
     console.error('生成报表错误:', error)
@@ -318,14 +316,10 @@ const exportExcel = async () => {
       params.start_date = formatDate(filters.dateRange[0])
       params.end_date = formatDate(filters.dateRange[1])
     }
-
-    const response = await axios.get(`${API_BASE_URL}/report/export/excel`, {
-      params,
-      responseType: 'blob'
-    })
+    const response = await reportApi.exportExcel(params)
 
     // 创建下载链接
-    const url = window.URL.createObjectURL(new Blob([response.data]))
+    const url = window.URL.createObjectURL(new Blob([response]))
     const link = document.createElement('a')
     link.href = url
     link.setAttribute('download', `电耗分析报表_${new Date().toISOString().slice(0, 10)}.xlsx`)
@@ -357,15 +351,12 @@ const exportMonthlyFeeSummary = async () => {
       params.end_date = formatDate(filters.dateRange[1])
     }
 
-    const response = await axios.get(`${API_BASE_URL}/analysis/export/community-monthly-report`, {
-      params,
-      responseType: 'blob'
-    })
+    const response = await analysisApi.exportMonthlyReport(params)
 
     const communityName = communities.value.find(c => c.id === filters.community_id)?.name || '小区'
     
     // 创建下载链接
-    const url = window.URL.createObjectURL(new Blob([response.data]))
+    const url = window.URL.createObjectURL(new Blob([response]))
     const link = document.createElement('a')
     link.href = url
     link.setAttribute('download', `${communityName}_月度电费汇总_${new Date().toISOString().slice(0, 10)}.xlsx`)

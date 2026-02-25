@@ -171,12 +171,10 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { communityApi, meterApi } from '@/api'
-import axios from 'axios'
+import { communityApi, meterApi, costAnalysisApi, treatmentApi } from '@/api'
 import { OfficeBuilding, Odometer, Document, TrendCharts, Warning, Timer } from '@element-plus/icons-vue'
 
 const router = useRouter()
-const API_BASE_URL = 'http://127.0.0.1:5000/api'
 
 // 超期相关数据
 const overdueCount = ref(0)
@@ -192,9 +190,9 @@ const summary = ref({
 
 const loadSummary = async () => {
   try {
-    const response = await axios.get(`${API_BASE_URL}/cost-analysis/breakdown`)
-    if (response.data.success) {
-      summary.value.recovery_rate = response.data.data.summary.recovery_rate
+    const response = await costAnalysisApi.getBreakdown()
+    if (response.success) {
+      summary.value.recovery_rate = response.data.summary.recovery_rate
     }
   } catch (error) {
     console.error('加载汇总数据失败:', error)
@@ -237,9 +235,9 @@ const loadStats = async () => {
 const loadTreatmentStats = async () => {
   try {
     // 获取统计数据
-    const statsResponse = await axios.get(`${API_BASE_URL}/anomaly-treatments/statistics`)
-    if (statsResponse.data.success) {
-      const stats = statsResponse.data.statistics
+    const statsResponse = await treatmentApi.getStatistics()
+    if (statsResponse.success) {
+      const stats = statsResponse.statistics
       pendingAnomalies.value = (stats.pending || 0) + (stats.processing || 0)
       statsCards.value[2].value = pendingAnomalies.value
 
@@ -251,9 +249,9 @@ const loadTreatmentStats = async () => {
     }
 
     // 获取超期数据
-    const overdueResponse = await axios.get(`${API_BASE_URL}/anomaly-treatments/overdue`)
-    if (overdueResponse.data.success) {
-      overdueCount.value = overdueResponse.data.count
+    const overdueResponse = await treatmentApi.getOverdue()
+    if (overdueResponse.success) {
+      overdueCount.value = overdueResponse.count
       statsCards.value[3].value = overdueCount.value
 
       if (overdueCount.value > 0) {

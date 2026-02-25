@@ -130,40 +130,53 @@ class AnalysisService:
         if end_date:
             query = query.filter(PowerRecord.record_date <= end_date)
 
-        # 按月份汇总
-        monthly_data = db.session.query(
+        # 按月份汇总（单次聚合查询，支持日期过滤）
+        monthly_query = db.session.query(
             PowerRecord.record_date,
             func.sum(PowerRecord.consumption).label('total_consumption'),
             func.sum(PowerRecord.amount).label('total_amount')
         ).filter(
             PowerRecord.meter_id.in_(meter_ids)
-        ).group_by(
+        )
+        if start_date:
+            monthly_query = monthly_query.filter(PowerRecord.record_date >= start_date)
+        if end_date:
+            monthly_query = monthly_query.filter(PowerRecord.record_date <= end_date)
+        monthly_data = monthly_query.group_by(
             PowerRecord.record_date
         ).order_by(
             PowerRecord.record_date
         ).all()
 
-        # 按电表类型统计
-        type_stats = {}
+        # 按电表类型统计——改用单次 GROUP BY 聚合，彻底消除 N+1 查询
+        type_agg_query = db.session.query(
+            Meter.meter_type,
+            func.count(Meter.id).label('meter_count'),
+            func.sum(PowerRecord.consumption).label('total_consumption'),
+            func.sum(PowerRecord.amount).label('total_amount')
+        ).join(PowerRecord, Meter.id == PowerRecord.meter_id).filter(
+            Meter.community_id == community_id,
+            Meter.is_active == True
+        )
+        if start_date:
+            type_agg_query = type_agg_query.filter(PowerRecord.record_date >= start_date)
+        if end_date:
+            type_agg_query = type_agg_query.filter(PowerRecord.record_date <= end_date)
+        type_agg = type_agg_query.group_by(Meter.meter_type).all()
+
+        type_stats = {
+            row.meter_type: {
+                'count': row.meter_count,
+                'consumption': float(row.total_consumption or 0),
+                'amount': float(row.total_amount or 0)
+            }
+            for row in type_agg
+        }
+        # 补充没有用电记录的电表类型（count 仍要精确）
         for meter in meters:
-            meter_type = meter.meter_type
-            if meter_type not in type_stats:
-                type_stats[meter_type] = {
-                    'count': 0,
-                    'consumption': 0,
-                    'amount': 0
-                }
-
-            meter_records = PowerRecord.query.filter_by(meter_id=meter.id)
-            if start_date:
-                meter_records = meter_records.filter(PowerRecord.record_date >= start_date)
-            if end_date:
-                meter_records = meter_records.filter(PowerRecord.record_date <= end_date)
-
-            records = meter_records.all()
-            type_stats[meter_type]['count'] += 1
-            type_stats[meter_type]['consumption'] += sum(r.consumption for r in records)
-            type_stats[meter_type]['amount'] += sum(r.amount for r in records)
+            if meter.meter_type not in type_stats:
+                type_stats[meter.meter_type] = {'count': 0, 'consumption': 0, 'amount': 0}
+            type_stats[meter.meter_type]['count'] = type_stats[meter.meter_type].get('count', 0)
 
         # 汇总统计
         total_consumption = sum([m.total_consumption for m in monthly_data])

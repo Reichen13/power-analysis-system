@@ -31,7 +31,28 @@ export const analysisApi = {
   analyzeNetBurden: (id, params) => request.get(`/analysis/net-burden/${id}`, { params }),
   compareNetBurden: (params) => request.get(`/analysis/net-burden/compare`, { params }),
   // 第四层分析：标准化指标
-  getStandardizedMetrics: (params) => request.get('/analysis/standardized-metrics', { params })
+  getStandardizedMetrics: (params) => request.get('/analysis/standardized-metrics', { params }),
+  // 导出小区月度报表
+  exportMonthlyReport: (params) => request.get('/analysis/export/community-monthly-report', { params, responseType: 'blob' })
+}
+
+// 异常处理工作流
+export const treatmentApi = {
+  list: (params) => request.get('/anomaly-treatments/', { params }),
+  get: (id) => request.get(`/anomaly-treatments/${id}`),
+  update: (id, data) => request.put(`/anomaly-treatments/${id}`, data),
+  getStatistics: (params) => request.get('/anomaly-treatments/statistics', { params }),
+  getOverdue: (params) => request.get('/anomaly-treatments/overdue', { params }),
+  getHistory: (meterId) => request.get(`/anomaly-treatments/history/${meterId}`),
+  // 模板管理
+  getTemplates: (params) => request.get('/anomaly-treatments/templates/', { params }),
+  createTemplate: (data) => request.post('/anomaly-treatments/templates/', data)
+}
+
+// 综合报表
+export const reportApi = {
+  generate: (params) => request.get('/report/summary', { params }),
+  exportExcel: (params) => request.get('/report/export/excel', { params, responseType: 'blob' })
 }
 
 // 收入管理

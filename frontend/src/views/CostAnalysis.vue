@@ -235,11 +235,9 @@
 <script setup>
 import { ref, reactive, onMounted, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
-import axios from 'axios'
+import { communityApi, costAnalysisApi } from '@/api'
 import * as echarts from 'echarts'
 import { Money, CircleCheck, Warning, Lightning } from '@element-plus/icons-vue'
-
-const API_BASE_URL = 'http://127.0.0.1:5000/api'
 
 // 数据
 const communities = ref([])
@@ -272,9 +270,9 @@ let trendChart = null
 // 加载小区列表
 const loadCommunities = async () => {
   try {
-    const response = await axios.get(`${API_BASE_URL}/community/?page_size=100`)
-    if (response.data.success) {
-      communities.value = response.data.data
+    const response = await communityApi.list({ page_size: 100 })
+    if (response.success) {
+      communities.value = response.data
     }
   } catch (error) {
     console.error('加载小区列表失败:', error)
@@ -301,10 +299,10 @@ const loadBreakdown = async () => {
       params.end_date = formatDate(filters.dateRange[1])
     }
 
-    const response = await axios.get(`${API_BASE_URL}/cost-analysis/breakdown`, { params })
-    if (response.data.success) {
-      breakdown.value = response.data.data.breakdown
-      Object.assign(summary, response.data.data.summary)
+    const response = await costAnalysisApi.getBreakdown(params)
+    if (response.success) {
+      breakdown.value = response.data.breakdown
+      Object.assign(summary, response.data.summary)
       await nextTick()
       renderPieChart()
       renderRecoverableChart()
@@ -323,9 +321,9 @@ const loadTrend = async () => {
       params.community_id = filters.community_id
     }
 
-    const response = await axios.get(`${API_BASE_URL}/cost-analysis/trend`, { params })
-    if (response.data.success) {
-      trendData.value = response.data.data
+    const response = await costAnalysisApi.getTrend(params)
+    if (response.success) {
+      trendData.value = response.data
       await nextTick()
       renderTrendChart()
     }

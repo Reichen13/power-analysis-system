@@ -494,11 +494,10 @@
 import { ref, reactive, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import axios from 'axios'
+import { communityApi, meterApi, treatmentApi } from '@/api'
 import { Warning } from '@element-plus/icons-vue'
 
 const route = useRoute()
-const API_BASE_URL = 'http://127.0.0.1:5000/api'
 
 // 数据
 const loading = ref(false)
@@ -637,9 +636,9 @@ const rootCauseSubcategories = {
 // 加载统计数据
 const loadStatistics = async () => {
   try {
-    const response = await axios.get(`${API_BASE_URL}/anomaly-treatments/statistics`)
-    if (response.data.success) {
-      Object.assign(statistics, response.data.statistics)
+    const response = await treatmentApi.getStatistics()
+    if (response.success) {
+      Object.assign(statistics, response.statistics)
     }
   } catch (error) {
     console.error('加载统计数据失败:', error)
@@ -649,11 +648,11 @@ const loadStatistics = async () => {
 // 加载超期统计
 const loadOverdueStatistics = async () => {
   try {
-    const response = await axios.get(`${API_BASE_URL}/anomaly-treatments/overdue`)
-    if (response.data.success) {
-      overdueStatistics.count = response.data.count
-      if (response.data.data && response.data.data.length > 0) {
-        overdueStatistics.maxDays = Math.max(...response.data.data.map(t => t.overdue_days || 0))
+    const response = await treatmentApi.getOverdue()
+    if (response.success) {
+      overdueStatistics.count = response.count
+      if (response.data && response.data.length > 0) {
+        overdueStatistics.maxDays = Math.max(...response.data.map(t => t.overdue_days || 0))
       }
     }
   } catch (error) {
@@ -684,10 +683,10 @@ const loadTreatments = async () => {
     }
     delete params.overdue
 
-    const response = await axios.get(`${API_BASE_URL}/anomaly-treatments`, { params })
-    if (response.data.success) {
-      treatments.value = response.data.data
-      pagination.total = response.data.pagination.total
+    const response = await treatmentApi.list(params)
+    if (response.success) {
+      treatments.value = response.data
+      pagination.total = response.pagination.total
     }
   } catch (error) {
     ElMessage.error('加载数据失败')
@@ -704,9 +703,9 @@ const loadMeters = async () => {
     if (selectedCommunityId.value) {
       params.community_id = selectedCommunityId.value
     }
-    const response = await axios.get(`${API_BASE_URL}/meter/`, { params })
-    if (response.data.success) {
-      meters.value = response.data.data
+    const response = await meterApi.list(params)
+    if (response.success) {
+      meters.value = response.data
     }
   } catch (error) {
     console.error('加载电表列表失败:', error)
@@ -717,9 +716,9 @@ const loadMeters = async () => {
 // 加载小区列表
 const loadCommunities = async () => {
   try {
-    const response = await axios.get(`${API_BASE_URL}/community/?page_size=100`)
-    if (response.data.success) {
-      communities.value = response.data.data
+    const response = await communityApi.list({ page_size: 100 })
+    if (response.success) {
+      communities.value = response.data
     }
   } catch (error) {
     console.error('加载小区列表失败:', error)
@@ -737,9 +736,9 @@ const loadTemplates = async () => {
       params.anomaly_type = templateFilter.anomaly_type
     }
 
-    const response = await axios.get(`${API_BASE_URL}/treatment-templates`, { params })
-    if (response.data.success) {
-      templates.value = response.data.templates
+    const response = await treatmentApi.getTemplates(params)
+    if (response.success) {
+      templates.value = response.templates
     }
   } catch (error) {
     console.error('加载模板列表失败:', error)
@@ -876,8 +875,9 @@ const deleteTreatment = async (row) => {
     await ElMessageBox.confirm('确认删除该处理记录吗？', '提示', {
       type: 'warning'
     })
-    const response = await axios.delete(`${API_BASE_URL}/anomaly-treatments/${row.id}`)
-    if (response.data.success) {
+    const req = await import('@/utils/request').then(m => m.default)
+    const response = await req.delete(`/anomaly-treatments/${row.id}`)
+    if (response.success) {
       ElMessage.success('删除成功')
       loadTreatments()
       loadStatistics()
@@ -897,11 +897,12 @@ const submitForm = async () => {
     const data = { ...formData }
     let response
     if (dialogMode.value === 'create') {
-      response = await axios.post(`${API_BASE_URL}/anomaly-treatments`, data)
+      const req = await import('@/utils/request').then(m => m.default)
+      response = await req.post('/anomaly-treatments', data)
     } else {
-      response = await axios.put(`${API_BASE_URL}/anomaly-treatments/${data.id}`, data)
+      response = await treatmentApi.update(data.id, data)
     }
-    if (response.data.success) {
+    if (response.success) {
       ElMessage.success(dialogMode.value === 'create' ? '创建成功' : '更新成功')
       dialogVisible.value = false
       loadTreatments()
@@ -917,11 +918,12 @@ const submitForm = async () => {
 const submitVerify = async () => {
   await verifyFormRef.value.validate()
   try {
-    const response = await axios.post(
-      `${API_BASE_URL}/anomaly-treatments/${currentTreatment.value.id}/verify`,
+    const req = await import('@/utils/request').then(m => m.default)
+    const response = await req.post(
+      `/anomaly-treatments/${currentTreatment.value.id}/verify`,
       verifyFormData
     )
-    if (response.data.success) {
+    if (response.success) {
       ElMessage.success('验证成功')
       verifyDialogVisible.value = false
       loadTreatments()
