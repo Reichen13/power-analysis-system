@@ -35,21 +35,76 @@
         </div>
       </template>
 
-      <el-table :data="meters" stripe v-loading="loading">
-        <el-table-column prop="meter_no" label="电表编号" />
-        <el-table-column prop="community_name" label="所属小区" />
-        <el-table-column prop="meter_type" label="电表类型" />
-        <el-table-column prop="location" label="安装位置" />
-        <el-table-column prop="is_active" label="状态">
+      <el-table :data="meters" stripe v-loading="loading" row-key="id">
+        <!-- 展开行：显示精细化标签 -->
+        <el-table-column type="expand">
           <template #default="{ row }">
-            <el-tag :type="row.is_active ? 'success' : 'danger'">
+            <div class="expand-labels">
+              <el-descriptions :column="4" border size="small">
+                <el-descriptions-item label="功能标签">
+                  <el-tag
+                    v-for="tag in (row.function_tags || [])"
+                    :key="tag"
+                    size="small"
+                    style="margin-right: 4px"
+                  >{{ tag }}</el-tag>
+                  <span v-if="!row.function_tags?.length" style="color:#999">未设置</span>
+                </el-descriptions-item>
+                <el-descriptions-item label="区域标签">{{ row.area_tag || '未设置' }}</el-descriptions-item>
+                <el-descriptions-item label="控制方式">{{ row.control_mode || '未设置' }}</el-descriptions-item>
+                <el-descriptions-item label="成本属性">
+                  <el-tag
+                    v-if="row.cost_attribute"
+                    :type="row.cost_attribute === '刚性成本' ? 'danger' : row.cost_attribute === '可优化' ? 'warning' : 'success'"
+                    size="small"
+                  >{{ row.cost_attribute }}</el-tag>
+                  <span v-else style="color:#999">未设置</span>
+                </el-descriptions-item>
+                <el-descriptions-item label="重要等级">
+                  <el-tag
+                    v-if="row.importance_level"
+                    :type="row.importance_level === '高' ? 'danger' : row.importance_level === '中' ? 'warning' : ''"
+                    size="small"
+                  >{{ row.importance_level }}</el-tag>
+                  <span v-else style="color:#999">未设置</span>
+                </el-descriptions-item>
+                <el-descriptions-item label="责任人">{{ row.responsible_person || '未设置' }}</el-descriptions-item>
+                <el-descriptions-item label="维护周期">{{ row.maintenance_cycle || '未设置' }}</el-descriptions-item>
+                <el-descriptions-item label="备注">{{ row.description || '无' }}</el-descriptions-item>
+              </el-descriptions>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column prop="meter_no" label="电表编号" min-width="120" />
+        <el-table-column prop="community_name" label="所属小区" width="130" />
+        <el-table-column prop="meter_type" label="电表类型" width="110" />
+        <el-table-column prop="location" label="安装位置" min-width="160" show-overflow-tooltip />
+        <el-table-column label="标签" width="140">
+          <template #default="{ row }">
+            <el-tag v-if="row.cost_attribute" size="small" :type="row.cost_attribute === '刚性成本' ? 'danger' : row.cost_attribute === '可优化' ? 'warning' : 'success'" style="margin-right:4px">
+              {{ row.cost_attribute }}
+            </el-tag>
+            <el-tag v-if="row.area_tag" size="small" type="info">{{ row.area_tag }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="is_active" label="状态" width="80" align="center">
+          <template #default="{ row }">
+            <el-tag :type="row.is_active ? 'success' : 'danger'" size="small">
               {{ row.is_active ? '启用' : '停用' }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="180">
+        <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" @click="showEditDialog(row)">编辑</el-button>
+            <el-button size="small" type="primary" @click="showEditDialog(row)">编辑</el-button>
+            <el-button
+              size="small"
+              :type="row.is_active ? 'warning' : 'success'"
+              @click="handleToggleActive(row)"
+            >
+              {{ row.is_active ? '停用' : '启用' }}
+            </el-button>
             <el-popconfirm title="确定删除吗？" @confirm="handleDelete(row.id)">
               <template #reference>
                 <el-button size="small" type="danger">删除</el-button>
@@ -58,92 +113,159 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <!-- 分页 -->
+      <div style="margin-top: 16px; text-align: right">
+        <el-pagination
+          v-model:current-page="pagination.page"
+          v-model:page-size="pagination.page_size"
+          :total="pagination.total"
+          :page-sizes="[20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="loadData"
+          @current-change="loadData"
+        />
+      </div>
     </el-card>
 
     <!-- 添加/编辑对话框 -->
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="500px">
-      <el-form :model="formData" :rules="rules" ref="formRef" label-width="100px">
-        <el-form-item label="电表编号" prop="meter_no">
-          <el-input v-model="formData.meter_no" placeholder="请输入电表编号" />
-        </el-form-item>
-        <el-form-item label="所属小区" prop="community_id">
-          <el-select v-model="formData.community_id" placeholder="请选择小区" style="width: 100%">
-            <el-option
-              v-for="comm in communities"
-              :key="comm.id"
-              :label="comm.name"
-              :value="comm.id"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="电表类型" prop="meter_type">
-          <el-select v-model="formData.meter_type" placeholder="请选择类型" style="width: 100%">
-            <el-option label="公共照明" value="公共照明" />
-            <el-option label="电梯" value="电梯" />
-            <el-option label="水泵" value="水泵" />
-            <el-option label="消防设备" value="消防设备" />
-            <el-option label="配电设备" value="配电设备" />
-            <el-option label="空调" value="空调" />
-            <el-option label="充电桩" value="充电桩" />
-            <el-option label="商业用电" value="商业用电" />
-            <el-option label="物业用电" value="物业用电" />
-            <el-option label="其他" value="其他" />
-          </el-select>
-        </el-form-item>
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="680px" top="5vh">
+      <el-form :model="formData" :rules="rules" ref="formRef" label-width="90px">
+        <!-- 基础信息 -->
+        <el-divider content-position="left"><b>基础信息</b></el-divider>
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="电表编号" prop="meter_no">
+              <el-input v-model="formData.meter_no" placeholder="请输入电表编号" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="所属小区" prop="community_id">
+              <el-select v-model="formData.community_id" placeholder="请选择小区" style="width: 100%">
+                <el-option
+                  v-for="comm in communities"
+                  :key="comm.id"
+                  :label="comm.name"
+                  :value="comm.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="电表类型" prop="meter_type">
+              <el-select v-model="formData.meter_type" placeholder="请选择类型" style="width: 100%">
+                <el-option label="公共照明" value="公共照明" />
+                <el-option label="电梯" value="电梯" />
+                <el-option label="水泵" value="水泵" />
+                <el-option label="消防设备" value="消防设备" />
+                <el-option label="配电设备" value="配电设备" />
+                <el-option label="空调" value="空调" />
+                <el-option label="充电桩" value="充电桩" />
+                <el-option label="商业用电" value="商业用电" />
+                <el-option label="物业用电" value="物业用电" />
+                <el-option label="其他" value="其他" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="状态">
+              <el-switch v-model="formData.is_active" active-text="启用" inactive-text="停用" />
+            </el-form-item>
+          </el-col>
+        </el-row>
         <el-form-item label="安装位置" prop="location">
           <el-input v-model="formData.location" placeholder="请输入安装位置" />
         </el-form-item>
-        <el-divider>精细化管理标签</el-divider>
-        <el-form-item label="功能分类">
-          <el-select v-model="formData.function_tags" multiple placeholder="请选择功能标签" style="width: 100%">
-            <el-option label="照明" value="照明" />
-            <el-option label="电梯" value="电梯" />
-            <el-option label="水泵" value="水泵" />
-            <el-option label="消防" value="消防" />
-            <el-option label="空调" value="空调" />
-            <el-option label="弱电" value="弱电" />
-            <el-option label="其他" value="其他" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="区域标签">
-          <el-select v-model="formData.area_tag" placeholder="请选择区域" style="width: 100%">
-            <el-option label="地下室" value="地下室" />
-            <el-option label="大堂" value="大堂" />
-            <el-option label="园林" value="园林" />
-            <el-option label="楼层" value="楼层" />
-            <el-option label="商铺" value="商铺" />
-            <el-option label="车库" value="车库" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="控制方式">
-          <el-select v-model="formData.control_mode" placeholder="请选择控制方式" style="width: 100%">
-            <el-option label="24h常开" value="24h常开" />
-            <el-option label="时控" value="时控" />
-            <el-option label="感应" value="感应" />
-            <el-option label="人工" value="人工" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="成本属性">
-          <el-select v-model="formData.cost_attribute" placeholder="请选择成本属性" style="width: 100%">
-            <el-option label="刚性成本" value="刚性成本" />
-            <el-option label="可优化" value="可优化" />
-            <el-option label="可回收" value="可回收" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="备注说明" prop="description">
-          <el-input v-model="formData.description" type="textarea" placeholder="请输入备注" />
-        </el-form-item>
-        <el-form-item label="状态" prop="is_active">
-          <el-switch v-model="formData.is_active" active-text="启用" inactive-text="停用" />
+
+        <!-- 精细化标签 -->
+        <el-divider content-position="left"><b>精细化管理标签</b></el-divider>
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="功能标签">
+              <el-select v-model="formData.function_tags" multiple placeholder="选择功能标签" style="width: 100%">
+                <el-option label="照明" value="照明" />
+                <el-option label="电梯" value="电梯" />
+                <el-option label="水泵" value="水泵" />
+                <el-option label="消防" value="消防" />
+                <el-option label="空调" value="空调" />
+                <el-option label="弱电" value="弱电" />
+                <el-option label="其他" value="其他" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="区域标签">
+              <el-select v-model="formData.area_tag" placeholder="请选择区域" style="width: 100%" clearable>
+                <el-option label="地下室" value="地下室" />
+                <el-option label="大堂" value="大堂" />
+                <el-option label="园林" value="园林" />
+                <el-option label="楼层" value="楼层" />
+                <el-option label="商铺" value="商铺" />
+                <el-option label="车库" value="车库" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="控制方式">
+              <el-select v-model="formData.control_mode" placeholder="请选择控制方式" style="width: 100%" clearable>
+                <el-option label="24h常开" value="24h常开" />
+                <el-option label="时控" value="时控" />
+                <el-option label="感应" value="感应" />
+                <el-option label="人工" value="人工" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="成本属性">
+              <el-select v-model="formData.cost_attribute" placeholder="请选择成本属性" style="width: 100%" clearable>
+                <el-option label="刚性成本" value="刚性成本" />
+                <el-option label="可优化" value="可优化" />
+                <el-option label="可回收" value="可回收" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="16">
+          <el-col :span="8">
+            <el-form-item label="重要等级">
+              <el-select v-model="formData.importance_level" placeholder="等级" style="width: 100%" clearable>
+                <el-option label="高" value="高" />
+                <el-option label="中" value="中" />
+                <el-option label="低" value="低" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="责任人">
+              <el-input v-model="formData.responsible_person" placeholder="姓名" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="维护周期">
+              <el-select v-model="formData.maintenance_cycle" placeholder="周期" style="width: 100%" clearable>
+                <el-option label="每日" value="每日" />
+                <el-option label="每周" value="每周" />
+                <el-option label="每月" value="每月" />
+                <el-option label="每季度" value="每季度" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="备注说明">
+          <el-input v-model="formData.description" type="textarea" :rows="2" placeholder="请输入备注" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSubmit">确定</el-button>
+        <el-button type="primary" @click="handleSubmit" :loading="submitLoading">保存</el-button>
       </template>
     </el-dialog>
 
-    <!-- Excel导入对话框 -->
+    <!-- Excel导入对话框（不变） -->
     <el-dialog v-model="importDialogVisible" title="Excel批量导入用电数据" width="1000px">
       <el-steps :active="importStep" finish-status="success" style="margin-bottom: 20px">
         <el-step title="上传文件" />
@@ -167,7 +289,6 @@
           </p>
         </el-alert>
 
-        <!-- 小区名称输入框（可选） -->
         <el-form :model="importFormData" label-width="100px" style="margin-bottom: 20px">
           <el-form-item label="小区名称">
             <el-input
@@ -210,7 +331,6 @@
           style="margin-bottom: 15px"
         />
 
-        <!-- 多Sheet信息提示 -->
         <el-alert
           v-if="previewData.multi_sheet_info?.is_multi_sheet"
           type="info"
@@ -232,7 +352,6 @@
           </div>
         </el-alert>
 
-        <!-- 新建小区和电表提示 -->
         <div v-if="previewData.new_communities?.length > 0 || previewData.new_meters?.length > 0" style="margin-bottom: 15px">
           <el-alert type="warning" :closable="false">
             <template #title>
@@ -261,13 +380,7 @@
           </el-alert>
         </div>
 
-        <el-table
-          :data="previewData.records"
-          max-height="400"
-          border
-          style="width: 100%"
-          size="small"
-        >
+        <el-table :data="previewData.records" max-height="400" border style="width: 100%" size="small">
           <el-table-column prop="row_num" label="行号" width="60" align="center" />
           <el-table-column prop="meter_no" label="电表编号" width="100" />
           <el-table-column prop="community_name" label="小区" width="100" />
@@ -355,12 +468,13 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { communityApi, meterApi, analysisApi } from '@/api'
 import { Plus, Download, Upload, UploadFilled } from '@element-plus/icons-vue'
 
 const loading = ref(false)
+const submitLoading = ref(false)
 const meters = ref([])
 const communities = ref([])
 const selectedCommunity = ref(null)
@@ -370,7 +484,14 @@ const isEdit = ref(false)
 const editId = ref(null)
 const formRef = ref(null)
 
-const formData = ref({
+// 分页
+const pagination = reactive({
+  page: 1,
+  page_size: 20,
+  total: 0
+})
+
+const emptyForm = () => ({
   meter_no: '',
   community_id: null,
   meter_type: '',
@@ -380,8 +501,13 @@ const formData = ref({
   function_tags: [],
   area_tag: '',
   control_mode: '',
-  cost_attribute: ''
+  cost_attribute: '',
+  importance_level: '',
+  responsible_person: '',
+  maintenance_cycle: ''
 })
+
+const formData = ref(emptyForm())
 
 const rules = {
   meter_no: [{ required: true, message: '请输入电表编号', trigger: 'blur' }],
@@ -396,33 +522,21 @@ const uploadRef = ref(null)
 const uploadLoading = ref(false)
 const importLoading = ref(false)
 const uploadedFile = ref(null)
-const importFormData = ref({
-  community_name: ''  // 小区名称（可选）
-})
+const importFormData = ref({ community_name: '' })
 const previewData = ref({
-  total: 0,
-  valid: 0,
-  invalid: 0,
-  new_communities: [],
-  new_meters: [],
-  records: [],
-  temp_file: '',
-  community_name: ''  // 添加小区名称字段
+  total: 0, valid: 0, invalid: 0,
+  new_communities: [], new_meters: [],
+  records: [], temp_file: '', community_name: ''
 })
 const importResult = ref({
-  success: 0,
-  failed: 0,
-  meters_created: 0,
-  communities_created: 0,
-  errors: []
+  success: 0, failed: 0,
+  meters_created: 0, communities_created: 0, errors: []
 })
 
 const loadCommunities = async () => {
   try {
-    const result = await communityApi.list()
-    if (result.success) {
-      communities.value = result.data
-    }
+    const result = await communityApi.list({ page_size: 200 })
+    if (result.success) communities.value = result.data
   } catch (error) {
     console.error('加载小区列表失败:', error)
   }
@@ -431,10 +545,15 @@ const loadCommunities = async () => {
 const loadData = async () => {
   loading.value = true
   try {
-    const params = selectedCommunity.value ? { community_id: selectedCommunity.value } : {}
+    const params = {
+      page: pagination.page,
+      page_size: pagination.page_size,
+      ...(selectedCommunity.value ? { community_id: selectedCommunity.value } : {})
+    }
     const result = await meterApi.list(params)
     if (result.success) {
       meters.value = result.data
+      if (result.pagination) pagination.total = result.pagination.total
     }
   } catch (error) {
     ElMessage.error('加载数据失败')
@@ -446,52 +565,65 @@ const loadData = async () => {
 const showAddDialog = () => {
   isEdit.value = false
   dialogTitle.value = '添加电表'
-  formData.value = {
-    meter_no: '',
-    community_id: null,
-    meter_type: '',
-    location: '',
-    description: '',
-    is_active: true,
-    function_tags: [],
-    area_tag: '',
-    control_mode: '',
-    cost_attribute: ''
-  }
+  formData.value = emptyForm()
   dialogVisible.value = true
 }
 
 const showEditDialog = (row) => {
   isEdit.value = true
   editId.value = row.id
-  dialogTitle.value = '编辑电表'
+  dialogTitle.value = `编辑电表 · ${row.meter_no}`
+  // function_tags 从后端返回的已经是数组，直接使用
   formData.value = {
     ...row,
-    function_tags: row.function_tags ? row.function_tags.split(',') : []
+    function_tags: Array.isArray(row.function_tags) ? [...row.function_tags] : []
   }
   dialogVisible.value = true
 }
 
 const handleSubmit = async () => {
-  const valid = await formRef.value.validate()
-  if (!valid) return
-
+  try {
+    await formRef.value.validate()
+  } catch {
+    return
+  }
+  submitLoading.value = true
   try {
     let result
     const submitData = {
       ...formData.value,
-      function_tags: formData.value.function_tags.join(',')
+      // function_tags 保持数组，后端兼容处理
     }
     if (isEdit.value) {
       result = await meterApi.update(editId.value, submitData)
     } else {
-      result = await meterApi.create(submitData)
+      result = await meterApi.create({
+        ...submitData,
+        function_tags: submitData.function_tags.join(',')
+      })
     }
 
     if (result.success) {
       ElMessage.success(result.message || '操作成功')
       dialogVisible.value = false
       loadData()
+    } else {
+      ElMessage.error(result.message || '操作失败')
+    }
+  } catch (error) {
+    ElMessage.error('操作失败')
+  } finally {
+    submitLoading.value = false
+  }
+}
+
+// 快捷切换启用/停用
+const handleToggleActive = async (row) => {
+  try {
+    const result = await meterApi.toggle(row.id)
+    if (result.success) {
+      row.is_active = result.is_active   // 直接更新行数据，无需刷新整张表
+      ElMessage.success(result.message)
     } else {
       ElMessage.error(result.message || '操作失败')
     }
@@ -529,58 +661,40 @@ const downloadTemplate = async () => {
     ElMessage.success('模板下载成功')
   } catch (error) {
     ElMessage.error('模板下载失败')
-    console.error(error)
   }
 }
 
 const showImportDialog = () => {
   importStep.value = 0
   uploadedFile.value = null
-  importFormData.value = { community_name: '' }  // 重置小区名称
+  importFormData.value = { community_name: '' }
   previewData.value = { total: 0, valid: 0, invalid: 0, new_communities: [], new_meters: [], records: [], temp_file: '', community_name: '' }
   importResult.value = { success: 0, failed: 0, meters_created: 0, communities_created: 0, errors: [] }
   importDialogVisible.value = true
 }
 
-const handleFileChange = (file) => {
-  uploadedFile.value = file.raw
-}
+const handleFileChange = (file) => { uploadedFile.value = file.raw }
 
 const handlePreviewImport = async () => {
-  if (!uploadedFile.value) {
-    ElMessage.warning('请先选择文件')
-    return
-  }
-
+  if (!uploadedFile.value) { ElMessage.warning('请先选择文件'); return }
   uploadLoading.value = true
   try {
     const formDataObj = new FormData()
     formDataObj.append('file', uploadedFile.value)
-
-    // 如果用户输入了小区名称，添加到FormData中
     if (importFormData.value.community_name) {
       formDataObj.append('community_name', importFormData.value.community_name.trim())
     }
-
     const result = await analysisApi.previewImport(formDataObj)
-
     if (result.success) {
       previewData.value = result.data
-      // 保存小区名称，用于后续导入
       previewData.value.community_name = importFormData.value.community_name || result.data.multi_sheet_info?.community_name || ''
       importStep.value = 1
-
-      if (result.data.invalid > 0) {
-        ElMessage.warning(`有${result.data.invalid}条无效数据，请检查`)
-      } else {
-        ElMessage.success('数据验证通过，可以导入')
-      }
+      result.data.invalid > 0 ? ElMessage.warning(`有${result.data.invalid}条无效数据，请检查`) : ElMessage.success('数据验证通过，可以导入')
     } else {
       ElMessage.error(result.message || '文件解析失败')
     }
   } catch (error) {
     ElMessage.error('文件上传失败')
-    console.error(error)
   } finally {
     uploadLoading.value = false
   }
@@ -588,40 +702,23 @@ const handlePreviewImport = async () => {
 
 const handleConfirmImport = async () => {
   const validRecords = previewData.value.records.filter(r => r.valid)
-  if (validRecords.length === 0) {
-    ElMessage.warning('没有有效数据可导入')
-    return
-  }
-
+  if (validRecords.length === 0) { ElMessage.warning('没有有效数据可导入'); return }
   importLoading.value = true
   try {
     const result = await analysisApi.confirmImport({
       records: validRecords,
       temp_file: previewData.value.temp_file,
-      community_name: previewData.value.community_name  // 传递小区名称
+      community_name: previewData.value.community_name
     })
-
     if (result.success) {
-      importResult.value = result.results || result.data || {
-        success: validRecords.length,
-        failed: 0,
-        meters_created: 0,
-        communities_created: 0,
-        errors: []
-      }
+      importResult.value = result.results || result.data || { success: validRecords.length, failed: 0, meters_created: 0, communities_created: 0, errors: [] }
       importStep.value = 2
-
-      if (!importResult.value.failed || importResult.value.failed === 0) {
-        ElMessage.success('全部导入成功')
-      } else {
-        ElMessage.warning('部分导入失败，请查看详情')
-      }
+      !importResult.value.failed || importResult.value.failed === 0 ? ElMessage.success('全部导入成功') : ElMessage.warning('部分导入失败，请查看详情')
     } else {
       ElMessage.error(result.message || '导入失败')
     }
   } catch (error) {
     ElMessage.error('导入失败')
-    console.error(error)
   } finally {
     importLoading.value = false
   }
@@ -629,8 +726,8 @@ const handleConfirmImport = async () => {
 
 const handleImportComplete = () => {
   importDialogVisible.value = false
-  loadCommunities()  // 重新加载小区（可能有新建的）
-  loadData()  // 重新加载电表列表
+  loadCommunities()
+  loadData()
 }
 
 onMounted(() => {
@@ -642,5 +739,9 @@ onMounted(() => {
 <style scoped>
 .meter-page {
   padding: 20px;
+}
+.expand-labels {
+  padding: 12px 50px;
+  background: #fafafa;
 }
 </style>

@@ -2,7 +2,7 @@ import request from '@/utils/request'
 
 // 小区管理
 export const communityApi = {
-  list: () => request.get('/community/'),
+  list: (params) => request.get('/community/', { params }),
   get: (id) => request.get(`/community/${id}`),
   create: (data) => request.post('/community/', data),
   update: (id, data) => request.put(`/community/${id}`, data),
@@ -15,6 +15,7 @@ export const meterApi = {
   get: (id) => request.get(`/meter/${id}`),
   create: (data) => request.post('/meter/', data),
   update: (id, data) => request.put(`/meter/${id}`, data),
+  toggle: (id) => request.patch(`/meter/${id}/toggle`),  // 快捷启用/停用
   delete: (id) => request.delete(`/meter/${id}`),
   batchCreate: (data) => request.post('/meter/batch', data)
 }
@@ -38,15 +39,15 @@ export const analysisApi = {
 
 // 异常处理工作流
 export const treatmentApi = {
-  list: (params) => request.get('/anomaly-treatments/', { params }),
+  list: (params) => request.get('/anomaly-treatments', { params }),        // 无尾斜杠，匹配后端 @bp.route('')
   get: (id) => request.get(`/anomaly-treatments/${id}`),
   update: (id, data) => request.put(`/anomaly-treatments/${id}`, data),
   getStatistics: (params) => request.get('/anomaly-treatments/statistics', { params }),
   getOverdue: (params) => request.get('/anomaly-treatments/overdue', { params }),
   getHistory: (meterId) => request.get(`/anomaly-treatments/history/${meterId}`),
-  // 模板管理
-  getTemplates: (params) => request.get('/anomaly-treatments/templates/', { params }),
-  createTemplate: (data) => request.post('/anomaly-treatments/templates/', data)
+  // 模板管理——独立 Blueprint，url_prefix='/api/treatment-templates'
+  getTemplates: (params) => request.get('/treatment-templates', { params }),
+  createTemplate: (data) => request.post('/treatment-templates', data)
 }
 
 // 综合报表

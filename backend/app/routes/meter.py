@@ -97,7 +97,7 @@ def create_meter():
 
 @bp.route('/<int:meter_id>', methods=['PUT'])
 def update_meter(meter_id):
-    """更新电表信息"""
+    """更新电表信息（含精细化标签）"""
     meter = Meter.query.get(meter_id)
     if not meter:
         return jsonify({'success': False, 'message': '电表不存在'}), 404
@@ -105,6 +105,7 @@ def update_meter(meter_id):
     data = request.get_json()
 
     try:
+        # 基础字段
         if 'meter_no' in data:
             meter.meter_no = data['meter_no']
         if 'meter_type' in data:
@@ -115,6 +116,29 @@ def update_meter(meter_id):
             meter.description = data['description']
         if 'is_active' in data:
             meter.is_active = data['is_active']
+        if 'community_id' in data:
+            community = Community.query.get(data['community_id'])
+            if not community:
+                return jsonify({'success': False, 'message': '小区不存在'}), 400
+            meter.community_id = data['community_id']
+
+        # 精细化标签字段
+        if 'function_tags' in data:
+            tags = data['function_tags']
+            # 兼容数组和逗号分隔字符串两种格式
+            meter.function_tags = ','.join(tags) if isinstance(tags, list) else tags
+        if 'area_tag' in data:
+            meter.area_tag = data['area_tag']
+        if 'control_mode' in data:
+            meter.control_mode = data['control_mode']
+        if 'cost_attribute' in data:
+            meter.cost_attribute = data['cost_attribute']
+        if 'importance_level' in data:
+            meter.importance_level = data['importance_level']
+        if 'responsible_person' in data:
+            meter.responsible_person = data['responsible_person']
+        if 'maintenance_cycle' in data:
+            meter.maintenance_cycle = data['maintenance_cycle']
 
         db.session.commit()
 
@@ -124,6 +148,27 @@ def update_meter(meter_id):
             'data': meter.to_dict()
         })
 
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@bp.route('/<int:meter_id>/toggle', methods=['PATCH'])
+def toggle_meter_active(meter_id):
+    """快捷切换电表启用/停用状态"""
+    meter = Meter.query.get(meter_id)
+    if not meter:
+        return jsonify({'success': False, 'message': '电表不存在'}), 404
+
+    try:
+        meter.is_active = not meter.is_active
+        db.session.commit()
+        status_text = '已启用' if meter.is_active else '已停用'
+        return jsonify({
+            'success': True,
+            'message': status_text,
+            'is_active': meter.is_active
+        })
     except Exception as e:
         db.session.rollback()
         return jsonify({'success': False, 'message': str(e)}), 500
