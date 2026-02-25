@@ -601,8 +601,9 @@ def download_excel_template():
 
 @bp.route('/excel/preview', methods=['POST'])
 def preview_excel_import():
-    """预览Excel导入数据"""
+    """预览Excel导入数据 - 增强版支持多种格式"""
     import pandas as pd
+    import numpy as np
 
     if 'file' not in request.files:
         return jsonify({'success': False, 'message': '未上传文件'}), 400
@@ -616,83 +617,159 @@ def preview_excel_import():
         return jsonify({'success': False, 'message': '文件格式错误，仅支持Excel文件'}), 400
 
     try:
-        # 读取Excel文件
-        df = pd.read_excel(file, sheet_name='收入数据')
+        # 获取可选的小区名称参数（从表单获取）
+        form_community_name = request.form.get('community_name', '').strip()
+        
+        # 读取Excel文件，使用 with 确保关闭
+        with pd.ExcelFile(file) as xl:
+            sheet_names = xl.sheet_names
+            
+            # 尝试匹配Sheet名称
+            target_sheet = None
+            if '收入数据' in sheet_names:
+                target_sheet = '收入数据'
+            elif '数据' in sheet_names:
+                target_sheet = '数据'
+            elif 'Sheet1' in sheet_names:
+                target_sheet = 'Sheet1'
+            else:
+                target_sheet = sheet_names[0]  # 默认取第一个
+                
+            df = xl.parse(target_sheet)
 
-        # 验证必需列
-        required_columns = ['小区名称', '记录日期', '收入类型', '收入金额']
-        missing_columns = [col for col in required_columns if col not in df.columns]
+        # 别名映射
+        column_mappings = {
+            'community_name': ['小区名称', '项目名称', '小区', '供电单位'],
+            'record_date': ['记录日期', '应收年月', '费用所属月份', '日期', '月份', '抄表日期'],
+            'income_type': ['收入类型', '类型'],
+            'amount': ['收入金额', '应收金额', '金额', '费用', '电费金额'],
+            'customer_name': ['客户名称', '用电地址', '姓名', '租户', '用户名称'],
+            'consumption': ['用电量(kWh)', '电量', '用电量', '本月用电'],
+            'unit_price': ['单价(元/kWh)', '单价', '电费单价']
+        }
 
-        if missing_columns:
+        # 执行自动映射
+        found_mappings = {}
+        for internal_name, aliases in column_mappings.items():
+            for alias in aliases:
+                if alias in df.columns:
+                    found_mappings[internal_name] = alias
+                    break
+        
+        # 检查核心列是否缺失
+        essential_cols = ['record_date', 'amount']
+        missing_essential = [col for col in essential_cols if col not in found_mappings]
+        
+        if missing_essential:
+            mapping_hint = {
+                'record_date': '日期(如:应收年月)',
+                'amount': '金额(如:应收金额)'
+            }
+            hint_str = ", ".join([mapping_hint[c] for c in missing_essential])
             return jsonify({
                 'success': False,
-                'message': f'缺少必需列: {", ".join(missing_columns)}'
+                'message': f'Excel格式识别失败，缺少必需列: {hint_str}。建议使用标准模板。'
             }), 400
 
-        # 验证数据
+        # 获取所有小区名称映射
+        communities = {c.name: c.id for c in Community.query.all()}
+        valid_types = ['商铺用电', '充电桩', '快递柜', '业主特殊用电', '广告位用电', '其他']
+
         validation_results = []
         valid_count = 0
         invalid_count = 0
 
-        # 获取所有小区名称映射
-        communities = {c.name: c.id for c in Community.query.all()}
-
+        # 遍历数据
         for idx, row in df.iterrows():
             errors = []
-            row_num = idx + 2  # Excel行号（从2开始，因为第1行是表头）
+            row_num = idx + 2
 
-            # 验证小区
-            community_name = str(row['小区名称']).strip()
-            if pd.isna(row['小区名称']) or community_name == '':
+            # 1. 提取小区名称
+            raw_comm_name = row.get(found_mappings.get('community_name'), '')
+            if pd.isna(raw_comm_name) or str(raw_comm_name).strip() == '':
+                # 如果行内没有，使用表单提供的
+                community_name = form_community_name
+            else:
+                community_name = str(raw_comm_name).strip()
+            
+            if not community_name:
                 errors.append('小区名称不能为空')
             elif community_name not in communities:
                 errors.append(f'小区 "{community_name}" 不存在')
 
-            # 验证日期
-            try:
-                if pd.isna(row['记录日期']):
-                    errors.append('记录日期不能为空')
-                else:
-                    record_date = pd.to_datetime(row['记录日期'])
-            except:
-                errors.append(f'日期格式错误: {row["记录日期"]}')
+            # 2. 提取日期
+            raw_date = row.get(found_mappings.get('record_date'))
+            record_date_str = ''
+            if pd.isna(raw_date):
+                errors.append('记录日期不能为空')
+            else:
+                try:
+                    # 处理特殊格式如 "202501"
+                    if isinstance(raw_date, (int, float, np.integer)):
+                        d_str = str(int(raw_date))
+                        if len(d_str) == 6: # YYYYMM
+                            record_date = datetime.strptime(d_str, '%Y%m').date()
+                        else:
+                            record_date = pd.to_datetime(raw_date).date()
+                    else:
+                        record_date = pd.to_datetime(raw_date).date()
+                    record_date_str = record_date.strftime('%Y-%m-%d')
+                except:
+                    errors.append(f'日期格式错误: {raw_date}')
 
-            # 验证收入类型
-            valid_types = ['商铺用电', '充电桩', '快递柜', '业主特殊用电', '广告位用电', '其他']
-            income_type = str(row['收入类型']).strip()
-            if pd.isna(row['收入类型']) or income_type == '':
-                errors.append('收入类型不能为空')
-            elif income_type not in valid_types:
-                errors.append(f'收入类型无效，有效值: {", ".join(valid_types)}')
-
-            # 验证金额
+            # 3. 提取收入类型
+            income_type = str(row.get(found_mappings.get('income_type'), '其他')).strip()
+            if income_type == 'nan' or income_type == '':
+                income_type = '其他'
+            if income_type not in valid_types:
+                # 如果不匹配预设，暂时归类为其他，并在描述中记录
+                orig_type = income_type
+                income_type = '其他'
+                
+            # 4. 提取金额
+            raw_amount = row.get(found_mappings.get('amount'))
+            amount = 0
             try:
-                if pd.isna(row['收入金额']):
+                if pd.isna(raw_amount):
                     errors.append('收入金额不能为空')
                 else:
-                    amount = float(row['收入金额'])
-                    if amount <= 0:
-                        errors.append('收入金额必须大于0')
+                    amount = float(raw_amount)
+                    if amount < 0:
+                        errors.append('收入金额不能为负数')
             except:
-                errors.append(f'收入金额格式错误: {row["收入金额"]}')
+                errors.append(f'收入金额格式错误: {raw_amount}')
 
-            # 构建预览数据
+            # 5. 提取其他可选字段
+            customer_name = str(row.get(found_mappings.get('customer_name'), '')).strip()
+            if customer_name == 'nan': customer_name = ''
+            
+            consumption = 0
+            raw_cons = row.get(found_mappings.get('consumption'))
+            if not pd.isna(raw_cons):
+                try: consumption = float(raw_cons)
+                except: pass
+                
+            unit_price = 0
+            raw_price = row.get(found_mappings.get('unit_price'))
+            if not pd.isna(raw_price):
+                try: unit_price = float(raw_price)
+                except: pass
+
             result = {
                 'row_num': row_num,
                 'community_name': community_name,
-                'record_date': str(row['记录日期']) if not pd.isna(row['记录日期']) else '',
+                'record_date': record_date_str,
                 'income_type': income_type,
-                'customer_name': str(row.get('客户名称', '')) if not pd.isna(row.get('客户名称')) else '',
-                'amount': float(row['收入金额']) if not pd.isna(row['收入金额']) else 0,
-                'consumption': float(row.get('用电量(kWh)', 0)) if not pd.isna(row.get('用电量(kWh)', 0)) else 0,
-                'unit_price': float(row.get('单价(元/kWh)', 0)) if not pd.isna(row.get('单价(元/kWh)', 0)) else 0,
-                'description': str(row.get('说明', '')) if not pd.isna(row.get('说明')) else '',
+                'customer_name': customer_name,
+                'amount': amount,
+                'consumption': consumption,
+                'unit_price': unit_price,
+                'description': f"从Excel导入 (原类型:{row.get(found_mappings.get('income_type'), '')})" if income_type == '其他' and found_mappings.get('income_type') in row else '从Excel导入',
                 'valid': len(errors) == 0,
                 'errors': errors
             }
 
             validation_results.append(result)
-
             if len(errors) == 0:
                 valid_count += 1
             else:
@@ -705,11 +782,14 @@ def preview_excel_import():
                 'valid': valid_count,
                 'invalid': invalid_count,
                 'communities': communities,
-                'records': validation_results
+                'records': validation_results,
+                'sheet_used': target_sheet,
+                'column_mapping': found_mappings
             }
         })
-
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         return jsonify({'success': False, 'message': f'文件解析失败: {str(e)}'}), 500
 
 
@@ -728,6 +808,7 @@ def import_excel_data():
     results = {
         'success': 0,
         'failed': 0,
+        'skipped': 0,
         'errors': []
     }
 
@@ -757,8 +838,7 @@ def import_excel_data():
                 ).first()
 
                 if existing:
-                    results['failed'] += 1
-                    results['errors'].append(f"第{record['row_num']}行: 记录已存在")
+                    results['skipped'] += 1
                     continue
 
                 income = IncomeRecord(
@@ -781,9 +861,15 @@ def import_excel_data():
 
         db.session.commit()
 
+        msg = f'导入完成: 成功{results["success"]}条'
+        if results["skipped"] > 0:
+            msg += f'，跳过重复{results["skipped"]}条'
+        if results["failed"] > 0:
+            msg += f'，失败{results["failed"]}条'
+
         return jsonify({
             'success': True,
-            'message': f'导入完成: 成功{results["success"]}条，失败{results["failed"]}条',
+            'message': msg,
             'results': results
         })
 

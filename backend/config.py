@@ -51,8 +51,41 @@ class Config:
     ALLOWED_EXTENSIONS = {'xlsx', 'xls'}
 
     # 异常检测配置
-    ANOMALY_THRESHOLD = 2.0  # 标准差倍数
+    ANOMALY_THRESHOLD = 2.0  # 默认标准差倍数
     CHANGE_RATE_WARNING = 0.20  # 20%变化率预警
+
+    # 电表类型差异化阈值配置
+    # 不同类型电表有不同的用电特征，需要差异化的检测灵敏度
+    METER_TYPE_THRESHOLDS = {
+        '公共照明': 2.5,      # 季节性强，容错度大
+        '电梯': 1.5,          # 极其稳定，异常更敏感
+        '水泵': 2.0,          # 周期性波动
+        '充电桩': 3.0,        # 随机性强，容错度大
+        '空调': 3.0,          # 季节性极强
+        '消防设备': 1.5,      # 应该稳定
+        '配电设备': 2.0,      # 一般稳定
+        '其他': 2.0           # 默认值
+    }
+
+    # 季节性分组配置（按月份分组计算基准）
+    SEASONAL_GROUPS = {
+        'winter': [12, 1, 2],      # 冬季
+        'spring': [3, 4, 5],       # 春季
+        'summer': [6, 7, 8],       # 夏季
+        'autumn': [9, 10, 11]      # 秋季
+    }
+
+    # 业务规则校验阈值（单位：kWh/月）
+    BUSINESS_RULES = {
+        '公共照明': {'min': 50, 'max': 5000, 'per_sqm_max': 2.0},
+        '电梯': {'min': 100, 'max': 10000, 'per_sqm_max': 3.0},
+        '水泵': {'min': 50, 'max': 8000, 'per_sqm_max': 2.5},
+        '充电桩': {'min': 0, 'max': 50000, 'per_sqm_max': 10.0},
+        '空调': {'min': 0, 'max': 20000, 'per_sqm_max': 5.0},
+        '消防设备': {'min': 10, 'max': 500, 'per_sqm_max': 0.5},
+        '配电设备': {'min': 100, 'max': 50000, 'per_sqm_max': 15.0},
+        '其他': {'min': 0, 'max': 100000, 'per_sqm_max': 20.0}
+    }
 
     # 分页配置
     DEFAULT_PAGE_SIZE = 50  # 默认每页记录数

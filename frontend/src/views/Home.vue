@@ -1,8 +1,42 @@
 <template>
   <div class="home">
+    <!-- 超期提醒横幅 -->
+    <el-alert
+      v-if="overdueCount > 0"
+      :title="`有 ${overdueCount} 条异常处理记录已超期，请尽快处理！`"
+      type="error"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 20px"
+    >
+      <template #default>
+        <div style="display: flex; align-items: center; justify-content: space-between; width: 100%">
+          <span>最长超期 {{ maxOverdueDays }} 天，涉及 {{ overdueMeters }} 个电表</span>
+          <el-button type="danger" size="small" @click="goToOverdue">立即处理</el-button>
+        </div>
+      </template>
+    </el-alert>
+
+    <!-- 待处理异常提醒 -->
+    <el-alert
+      v-if="pendingAnomalies > 0 && overdueCount === 0"
+      :title="`有 ${pendingAnomalies} 条异常待处理`"
+      type="warning"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 20px"
+    >
+      <template #default>
+        <div style="display: flex; align-items: center; justify-content: space-between; width: 100%">
+          <span>其中紧急 {{ urgentCount }} 条，高优先级 {{ highPriorityCount }} 条</span>
+          <el-button type="warning" size="small" @click="goToTreatment">查看详情</el-button>
+        </div>
+      </template>
+    </el-alert>
+
     <el-row :gutter="20">
       <el-col :span="6" v-for="card in statsCards" :key="card.title">
-        <el-card shadow="hover" class="stats-card">
+        <el-card shadow="hover" class="stats-card" :class="{ 'alert-card': card.alert }" @click="card.onClick && card.onClick()">
           <div class="stats-content">
             <div class="stats-icon" :style="{ backgroundColor: card.color }">
               <el-icon :size="32"><component :is="card.icon" /></el-icon>
@@ -10,6 +44,9 @@
             <div class="stats-info">
               <div class="stats-value">{{ card.value }}</div>
               <div class="stats-label">{{ card.title }}</div>
+              <div v-if="card.subLabel" class="stats-sub-label" :style="{ color: card.subColor }">
+                {{ card.subLabel }}
+              </div>
             </div>
           </div>
         </el-card>
@@ -61,11 +98,48 @@
           </el-timeline>
         </el-card>
       </el-col>
-      <el-col :span="12">
+    </el-row>
+    <el-row :gutter="20" style="margin-top: 20px">
+      <el-col :span="16">
         <el-card>
           <template #header>
             <div class="card-header">
-              <span>使用指南</span>
+              <span>降本增效核心洞察</span>
+              <el-button type="primary" link @click="router.push('/cost-reduction')">查看全部建议</el-button>
+            </div>
+          </template>
+          <el-row :gutter="20">
+            <el-col :span="12">
+              <div class="insight-item">
+                <div class="insight-label">可回收成本占比</div>
+                <div class="insight-value">{{ summary.recovery_rate }}%</div>
+                <div class="insight-desc">提高回收率是降本的最快途径</div>
+              </div>
+            </el-col>
+            <el-col :span="12">
+              <div class="insight-item">
+                <div class="insight-label">待发现节能空间</div>
+                <div class="insight-value">约 15%</div>
+                <div class="insight-desc">主要集中在公共照明与地下室</div>
+              </div>
+            </el-col>
+          </el-row>
+          <el-divider />
+          <div class="fast-actions">
+            <el-button type="success" plain @click="router.push('/cost-reduction')">
+              <el-icon><TrendCharts /></el-icon> 识别控制优化项
+            </el-button>
+            <el-button type="warning" plain @click="router.push('/anomaly-dashboard')">
+              <el-icon><Warning /></el-icon> 处理异常漏损
+            </el-button>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :span="8">
+        <el-card>
+          <template #header>
+            <div class="card-header">
+              <span>系统指南</span>
             </div>
           </template>
           <el-alert
@@ -83,9 +157,9 @@
             style="margin-bottom: 15px"
           />
           <el-alert
-            title="数据准备建议"
+            title="降本必修课"
             type="success"
-            description="建议至少导入3个月以上的历史数据，以获得更准确的分析结果"
+            description="完成电表“精细化管理标签”维护是获得精准降本建议的前提"
             :closable="false"
           />
         </el-card>
@@ -98,14 +172,40 @@
 import { ref, onMounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { communityApi, meterApi } from '@/api'
-import { OfficeBuilding, Odometer, Document, TrendCharts } from '@element-plus/icons-vue'
+import axios from 'axios'
+import { OfficeBuilding, Odometer, Document, TrendCharts, Warning, Timer } from '@element-plus/icons-vue'
 
 const router = useRouter()
+const API_BASE_URL = 'http://127.0.0.1:5000/api'
+
+// 超期相关数据
+const overdueCount = ref(0)
+const maxOverdueDays = ref(0)
+const overdueMeters = ref(0)
+const pendingAnomalies = ref(0)
+const urgentCount = ref(0)
+const highPriorityCount = ref(0)
+
+const summary = ref({
+  recovery_rate: 0
+})
+
+const loadSummary = async () => {
+  try {
+    const response = await axios.get(`${API_BASE_URL}/cost-analysis/breakdown`)
+    if (response.data.success) {
+      summary.value.recovery_rate = response.data.data.summary.recovery_rate
+    }
+  } catch (error) {
+    console.error('加载汇总数据失败:', error)
+  }
+}
+
 const statsCards = ref([
   { title: '小区数量', value: 0, icon: OfficeBuilding, color: '#409EFF' },
   { title: '电表数量', value: 0, icon: Odometer, color: '#67C23A' },
-  { title: '数据记录', value: 0, icon: Document, color: '#E6A23C' },
-  { title: '异常检测', value: 0, icon: TrendCharts, color: '#F56C6C' }
+  { title: '待处理异常', value: 0, icon: Warning, color: '#E6A23C', subLabel: '', subColor: '#F56C6C', onClick: () => router.push('/treatment') },
+  { title: '超期未处理', value: 0, icon: Timer, color: '#F56C6C', subLabel: '', subColor: '#F56C6C', alert: false, onClick: () => router.push('/treatment?filter=overdue') }
 ])
 
 const activeStep = ref(0)
@@ -133,13 +233,62 @@ const loadStats = async () => {
   }
 }
 
+// 加载异常处理统计
+const loadTreatmentStats = async () => {
+  try {
+    // 获取统计数据
+    const statsResponse = await axios.get(`${API_BASE_URL}/anomaly-treatments/statistics`)
+    if (statsResponse.data.success) {
+      const stats = statsResponse.data.statistics
+      pendingAnomalies.value = (stats.pending || 0) + (stats.processing || 0)
+      statsCards.value[2].value = pendingAnomalies.value
+
+      if (pendingAnomalies.value > 0) {
+        statsCards.value[2].subLabel = `紧急: ${stats.urgent || 0}`
+        urgentCount.value = stats.urgent || 0
+        highPriorityCount.value = stats.high || 0
+      }
+    }
+
+    // 获取超期数据
+    const overdueResponse = await axios.get(`${API_BASE_URL}/anomaly-treatments/overdue`)
+    if (overdueResponse.data.success) {
+      overdueCount.value = overdueResponse.data.count
+      statsCards.value[3].value = overdueCount.value
+
+      if (overdueCount.value > 0) {
+        statsCards.value[3].alert = true
+        const overdueData = overdueResponse.data.data
+        // 计算最长超期天数
+        maxOverdueDays.value = Math.max(...overdueData.map(t => t.overdue_days || 0))
+        // 计算涉及电表数
+        const meterIds = new Set(overdueData.map(t => t.meter_id))
+        overdueMeters.value = meterIds.size
+        statsCards.value[3].subLabel = `最长 ${maxOverdueDays.value} 天`
+      }
+    }
+  } catch (error) {
+    console.error('加载异常处理统计失败:', error)
+  }
+}
+
 const goToNextStep = () => {
   const routes = ['/community', '/meter', '/import', '/analysis']
   router.push(routes[activeStep.value])
 }
 
+const goToOverdue = () => {
+  router.push('/treatment?filter=overdue')
+}
+
+const goToTreatment = () => {
+  router.push('/treatment')
+}
+
 onMounted(() => {
   loadStats()
+  loadTreatmentStats()
+  loadSummary()
 })
 </script>
 
@@ -184,8 +333,72 @@ onMounted(() => {
   margin-top: 5px;
 }
 
+.stats-sub-label {
+  font-size: 12px;
+  margin-top: 3px;
+}
+
+.stats-card {
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.stats-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.alert-card {
+  animation: pulse 2s infinite;
+  border: 2px solid #F56C6C;
+}
+
+@keyframes pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(245, 108, 108, 0.4);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgba(245, 108, 108, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 108, 108, 0);
+  }
+}
+
 .card-header {
   font-weight: bold;
   font-size: 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.insight-item {
+  text-align: center;
+  padding: 10px;
+}
+
+.insight-label {
+  font-size: 14px;
+  color: #909399;
+  margin-bottom: 8px;
+}
+
+.insight-value {
+  font-size: 32px;
+  font-weight: bold;
+  color: #409EFF;
+}
+
+.insight-desc {
+  font-size: 12px;
+  color: #c0c4cc;
+  margin-top: 5px;
+}
+
+.fast-actions {
+  display: flex;
+  justify-content: space-around;
+  padding: 10px 0;
 }
 </style>

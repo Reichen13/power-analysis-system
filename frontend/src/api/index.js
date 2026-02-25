@@ -54,3 +54,11 @@ export const incomeApi = {
   }),
   importExcelData: (data) => request.post('/income/excel/import', data)
 }
+// 成本溯源分析
+export const costAnalysisApi = {
+  getBreakdown: (params) => request.get('/cost-analysis/breakdown', { params }),
+  getTrend: (params) => request.get('/cost-analysis/trend', { params }),
+  getNetBurden: (params) => request.get('/cost-analysis/net-burden', { params }),
+  getUnitCost: (params) => request.get('/cost-analysis/unit-cost', { params }),
+  getRecommendations: (params) => request.get('/cost-analysis/recommendations', { params })
+}

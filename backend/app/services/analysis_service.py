@@ -5,6 +5,7 @@ import numpy as np
 from app import db
 from app.models import PowerRecord, Meter, Community, IncomeRecord
 from config import Config
+from app.services.anomaly_detection_service import AnomalyDetectionService
 
 
 class AnalysisService:
@@ -64,11 +65,16 @@ class AnalysisService:
                 'amount': record.amount
             })
 
-        # 异常检测
-        anomalies = AnalysisService._detect_anomalies(
+        # 异常检测（使用升级版算法）
+        community_area = meter.community.area if meter.community else None
+        anomalies = AnomalyDetectionService.detect_anomalies_enhanced(
             records,
-            threshold=Config.ANOMALY_THRESHOLD
+            meter_type=meter.meter_type,
+            community_area=community_area
         )
+
+        # 异常检测汇总
+        anomaly_summary = AnomalyDetectionService.get_detection_summary(anomalies)
 
         # 同比环比分析（如果有最新记录）
         comparison = None
@@ -82,7 +88,13 @@ class AnalysisService:
             'stats': stats,
             'trend_data': trend_data,
             'anomalies': anomalies,
-            'comparison': comparison
+            'anomaly_summary': anomaly_summary,
+            'comparison': comparison,
+            'detection_config': {
+                'meter_type': meter.meter_type,
+                'threshold_used': Config.METER_TYPE_THRESHOLDS.get(meter.meter_type, Config.ANOMALY_THRESHOLD),
+                'algorithm': 'enhanced_v2'
+            }
         }
 
     @staticmethod
@@ -301,13 +313,20 @@ class AnalysisService:
         ).first()
 
         if last_month_record:
-            mom_change = ((latest_record.consumption - last_month_record.consumption) /
-                         last_month_record.consumption * 100)
-            result['mom'] = {
-                'current': latest_record.consumption,
-                'previous': last_month_record.consumption,
-                'change_rate': round(mom_change, 2)
-            }
+            if last_month_record.consumption > 0:
+                mom_change = ((latest_record.consumption - last_month_record.consumption) /
+                             last_month_record.consumption * 100)
+                result['mom'] = {
+                    'current': latest_record.consumption,
+                    'previous': last_month_record.consumption,
+                    'change_rate': round(mom_change, 2)
+                }
+            else:
+                result['mom'] = {
+                    'current': latest_record.consumption,
+                    'previous': last_month_record.consumption,
+                    'change_rate': 100 if latest_record.consumption > 0 else 0
+                }
 
         # 同比（去年同月）
         last_year = latest_record.record_date - relativedelta(years=1)
@@ -317,13 +336,20 @@ class AnalysisService:
         ).first()
 
         if last_year_record:
-            yoy_change = ((latest_record.consumption - last_year_record.consumption) /
-                         last_year_record.consumption * 100)
-            result['yoy'] = {
-                'current': latest_record.consumption,
-                'previous': last_year_record.consumption,
-                'change_rate': round(yoy_change, 2)
-            }
+            if last_year_record.consumption > 0:
+                yoy_change = ((latest_record.consumption - last_year_record.consumption) /
+                             last_year_record.consumption * 100)
+                result['yoy'] = {
+                    'current': latest_record.consumption,
+                    'previous': last_year_record.consumption,
+                    'change_rate': round(yoy_change, 2)
+                }
+            else:
+                result['yoy'] = {
+                    'current': latest_record.consumption,
+                    'previous': last_year_record.consumption,
+                    'change_rate': 100 if latest_record.consumption > 0 else 0
+                }
 
         return result if result else None
 
@@ -540,8 +566,13 @@ class AnalysisService:
             if len(records) < 3:
                 continue  # 数据太少，无法检测异常
 
-            # 检测异常
-            anomalies = AnalysisService._detect_anomalies(records, threshold=Config.ANOMALY_THRESHOLD)
+            # 检测异常（使用升级版算法）
+            community_area = meter.community.area if meter.community else None
+            anomalies = AnomalyDetectionService.detect_anomalies_enhanced(
+                records,
+                meter_type=meter.meter_type,
+                community_area=community_area
+            )
 
             # 筛选异常等级
             if anomaly_level:
@@ -573,21 +604,34 @@ class AnalysisService:
                 monthly_anomaly_count[month] = monthly_anomaly_count.get(month, 0) + 1
 
             # 收集电表异常信息
+            # 获取异常汇总信息
+            anomaly_summary = AnomalyDetectionService.get_detection_summary(anomalies)
+
+            # 统计需要处理和无需处理的异常
+            action_required_anomalies = [a for a in anomalies if a.get('action_required', True)]
+            no_action_anomalies = [a for a in anomalies if not a.get('action_required', True)]
+
             anomaly_meters.append({
                 'meter_id': meter.id,
                 'meter_no': meter.meter_no,
                 'meter_type': meter.meter_type,
                 'location': meter.location,
+                'community_id': meter.community_id,
                 'community_name': meter.community.name if meter.community else None,
                 'anomaly_count': len(anomalies),
+                'action_required_count': len(action_required_anomalies),
+                'no_action_count': len(no_action_anomalies),
                 'latest_anomaly_date': latest_anomaly['date'],
                 'latest_anomaly_level': latest_anomaly['level'],
                 'latest_anomaly_consumption': latest_anomaly['consumption'],
                 'latest_anomaly_z_score': latest_anomaly['z_score'],
+                'latest_anomaly_reasons': latest_anomaly.get('reasons', []),
+                'latest_suggested_root_cause': latest_anomaly.get('suggested_root_cause', {}),
                 'total_consumption': round(meter_consumption, 2),
                 'total_amount': round(meter_amount, 2),
                 'anomaly_consumption': round(anomaly_consumption, 2),
                 'anomaly_amount': round(anomaly_amount, 2),
+                'anomaly_summary': anomaly_summary,
                 'anomalies': anomalies  # 完整异常列表
             })
 
@@ -610,8 +654,24 @@ class AnalysisService:
                 'monthly_trend': []
             }
 
-        # 按异常次数排序（从多到少）
-        anomaly_meters.sort(key=lambda x: x['anomaly_count'], reverse=True)
+        # 按异常次数排序（从多到少），优先显示需要处理的
+        anomaly_meters.sort(key=lambda x: (x['action_required_count'], x['anomaly_count']), reverse=True)
+
+        # 统计各类原因
+        category_stats = {}
+        severity_stats = {}
+        total_action_required = 0
+        total_no_action = 0
+
+        for meter_info in anomaly_meters:
+            total_action_required += meter_info['action_required_count']
+            total_no_action += meter_info['no_action_count']
+
+            summary = meter_info.get('anomaly_summary', {})
+            for category, count in summary.get('by_category', {}).items():
+                category_stats[category] = category_stats.get(category, 0) + count
+            for severity, count in summary.get('by_severity', {}).items():
+                severity_stats[severity] = severity_stats.get(severity, 0) + count
 
         # 统计数据
         statistics = {
@@ -627,7 +687,12 @@ class AnalysisService:
             ),
             'anomaly_amount_rate': round(
                 total_anomaly_amount / total_amount * 100 if total_amount else 0, 2
-            )
+            ),
+            # 新增：按原因和严重程度分类统计
+            'by_category': category_stats,
+            'by_severity': severity_stats,
+            'action_required_total': total_action_required,
+            'no_action_total': total_no_action
         }
 
         # 月度异常趋势
@@ -743,9 +808,20 @@ class AnalysisService:
             rationality_score = 25  # 无同类电表，给中等分
 
         # 3. 经济性评分（20分）：单位电量成本
-        unit_cost = np.mean(amounts / consumptions)
+        # 过滤掉用电量为0的记录，避免除以零错误
+        valid_indices = consumptions > 0
+        if np.any(valid_indices):
+            valid_consumptions = consumptions[valid_indices]
+            valid_amounts = amounts[valid_indices]
+            unit_cost = np.mean(valid_amounts / valid_consumptions)
+        else:
+            # 如果所有记录用电量都为0，无法计算单价
+            unit_cost = 0
+
         # 假设合理单价区间为 0.5-1.0 元/kWh
-        if 0.5 <= unit_cost <= 1.0:
+        if unit_cost == 0:
+            economy_score = 10  # 无法评估，给低分
+        elif 0.5 <= unit_cost <= 1.0:
             economy_score = 20
         elif 0.4 <= unit_cost < 0.5 or 1.0 < unit_cost <= 1.2:
             economy_score = 15
@@ -886,6 +962,104 @@ class AnalysisService:
             'success': True,
             'health_scores': health_scores,
             'statistics': statistics
+        }
+
+    @staticmethod
+    def get_community_monthly_report(community_id, start_date=None, end_date=None):
+        """
+        获取小区月度报表数据（行：电表，列：月份）
+
+        Args:
+            community_id: 小区ID
+            start_date: 开始日期 (YYYY-MM-DD or YYYY-MM)
+            end_date: 结束日期 (YYYY-MM-DD or YYYY-MM)
+
+        Returns:
+            dict: 包含表头月份和行数据的字典
+        """
+        community = Community.query.get(community_id)
+        if not community:
+            return {'success': False, 'message': '小区不存在'}
+
+        # 获取该小区所有电表
+        meters = Meter.query.filter_by(community_id=community_id, is_active=True).all()
+        if not meters:
+            return {'success': False, 'message': '该小区暂无电表数据'}
+
+        meter_ids = [m.id for m in meters]
+
+        # 查询报表期间的所有记录
+        query = PowerRecord.query.filter(PowerRecord.meter_id.in_(meter_ids))
+        if start_date:
+            query = query.filter(PowerRecord.record_date >= start_date)
+        if end_date:
+            query = query.filter(PowerRecord.record_date <= end_date)
+
+        records = query.order_by(PowerRecord.record_date).all()
+        if not records:
+            return {'success': False, 'message': '该期间暂无用电数据'}
+
+        # 提取所有出现的月份作为表头
+        months_set = set()
+        for r in records:
+            months_set.add(r.record_date.strftime('%Y-%m'))
+        
+        sorted_months = sorted(list(months_set))
+
+        # 构建数据矩阵
+        meter_data = {}
+        for meter in meters:
+            meter_data[meter.id] = {
+                'meter_no': meter.meter_no,
+                'location': meter.location,
+                'meter_type': meter.meter_type,
+                'monthly_amounts': {m: 0 for m in sorted_months},
+                'total_amount': 0
+            }
+
+        for r in records:
+            month_str = r.record_date.strftime('%Y-%m')
+            if month_str in meter_data[r.meter_id]['monthly_amounts']:
+                amount = float(r.amount or 0)
+                meter_data[r.meter_id]['monthly_amounts'][month_str] += amount
+                meter_data[r.meter_id]['total_amount'] += amount
+
+        # 合并主备供（基于用电地址进行逻辑分组）
+        grouped_rows = {}
+        for m_id, info in meter_data.items():
+            # 这里的逻辑：如果地址相同，则认为是同一个计量单元（或者按照用户需求对包含“主/备”的地址进行归一化）
+            # 梅里花苑的数据中已经包含“（主备供）”字样，如果还有分开的，这里会进行二次汇总
+            location = info['location']
+            # 将“XXX(主)”和“XXX(备)”归一化为“XXX”
+            base_location = location.replace('（主供）', '').replace('（备供）', '').replace('(主)', '').replace('(备)', '').strip()
+            
+            if base_location not in grouped_rows:
+                grouped_rows[base_location] = {
+                    'meter_no': info['meter_no'],
+                    'location': base_location,
+                    'meter_type': info['meter_type'],
+                    'monthly_amounts': {m: 0 for m in sorted_months},
+                    'total_amount': 0
+                }
+            
+            # 累加月份数据
+            for m, amt in info['monthly_amounts'].items():
+                grouped_rows[base_location]['monthly_amounts'][m] += amt
+            
+            grouped_rows[base_location]['total_amount'] += info['total_amount']
+            
+            # 如果编号尚未包含，则添加
+            if info['meter_no'] not in grouped_rows[base_location]['meter_no']:
+                grouped_rows[base_location]['meter_no'] += f", {info['meter_no']}"
+
+        final_rows = list(grouped_rows.values())
+        final_rows.sort(key=lambda x: x['location'])
+
+        return {
+            'success': True,
+            'community_name': community.name,
+            'months': sorted_months,
+            'rows': final_rows
         }
 
 

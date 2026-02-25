@@ -7,7 +7,7 @@
 """
 
 from app import db
-from datetime import datetime
+from datetime import datetime, date
 
 
 class AnomalyTreatment(db.Model):
@@ -26,9 +26,25 @@ class AnomalyTreatment(db.Model):
     anomaly_z_score = db.Column(db.Numeric(6, 2))  # Z-Score值
     anomaly_description = db.Column(db.Text)  # 异常描述
 
+    # === 新增：根本原因分类（RCA）===
+    root_cause_category = db.Column(db.String(50))  # seasonal/equipment/human/management/unknown
+    root_cause_subcategory = db.Column(db.String(50))  # 子分类
+    root_cause_confirmed = db.Column(db.Boolean, default=False)  # 是否已现场确认
+    root_cause_notes = db.Column(db.Text)  # 原因确认说明
+
+    # === 新增：基准数据（用于效果验证）===
+    baseline_consumption = db.Column(db.Numeric(10, 2))  # 异常前基准用电量
+    baseline_period = db.Column(db.String(50))  # 基准期间（如：2024-01至2024-03平均）
+    detection_threshold = db.Column(db.Numeric(4, 2))  # 检测时使用的阈值
+
     # 处理状态
     status = db.Column(db.String(20), nullable=False, default='pending')  # pending/processing/resolved/closed
     priority = db.Column(db.String(20), default='normal')  # low/normal/high/urgent
+
+    # === 新增：处理期限和超期管理 ===
+    due_date = db.Column(db.Date)  # 处理期限
+    is_overdue = db.Column(db.Boolean, default=False)  # 是否超期
+    overdue_days = db.Column(db.Integer, default=0)  # 超期天数
 
     # 处理信息
     assigned_to = db.Column(db.String(100))  # 责任人
@@ -40,6 +56,22 @@ class AnomalyTreatment(db.Model):
     verification_date = db.Column(db.Date)  # 验证日期
     verification_result = db.Column(db.Text)  # 验证结果
     effectiveness_score = db.Column(db.Integer)  # 整改效果评分 1-5
+
+    # === 新增：效果量化验证 ===
+    post_treatment_consumption = db.Column(db.Numeric(10, 2))  # 整改后用电量
+    post_treatment_period = db.Column(db.String(50))  # 整改后验证期间
+    consumption_reduction = db.Column(db.Numeric(10, 2))  # 用电量减少值
+    consumption_reduction_rate = db.Column(db.Numeric(5, 2))  # 用电量减少率(%)
+    cost_savings_monthly = db.Column(db.Numeric(10, 2))  # 月节省金额
+    cost_savings_annual = db.Column(db.Numeric(10, 2))  # 年化节省金额
+    payback_months = db.Column(db.Numeric(5, 1))  # 投资回收期（月）
+    roi = db.Column(db.Numeric(6, 2))  # 投资回报率(%)
+
+    # === 新增：二次验证 ===
+    second_verification_date = db.Column(db.Date)  # 二次验证日期
+    second_verification_result = db.Column(db.Text)  # 二次验证结果
+    second_effectiveness_score = db.Column(db.Integer)  # 二次效果评分
+    effectiveness_trend = db.Column(db.String(20))  # improving/stable/declining
 
     # 备注
     notes = db.Column(db.Text)  # 备注
@@ -53,8 +85,45 @@ class AnomalyTreatment(db.Model):
     # 关系
     meter = db.relationship('Meter', backref=db.backref('treatments', lazy='dynamic'))
 
+    def calculate_overdue(self):
+        """计算是否超期及超期天数"""
+        if self.due_date and self.status in ['pending', 'processing']:
+            today = date.today()
+            if today > self.due_date:
+                self.is_overdue = True
+                self.overdue_days = (today - self.due_date).days
+            else:
+                self.is_overdue = False
+                self.overdue_days = 0
+        return self.is_overdue
+
+    def calculate_effect_metrics(self, post_consumption, unit_price=0.8):
+        """
+        计算效果量化指标
+
+        Args:
+            post_consumption: 整改后用电量
+            unit_price: 电价（元/kWh），默认0.8
+        """
+        if self.baseline_consumption and post_consumption:
+            baseline = float(self.baseline_consumption)
+            post = float(post_consumption)
+
+            self.post_treatment_consumption = post
+            self.consumption_reduction = baseline - post
+            self.consumption_reduction_rate = ((baseline - post) / baseline * 100) if baseline > 0 else 0
+            self.cost_savings_monthly = (baseline - post) * unit_price
+            self.cost_savings_annual = self.cost_savings_monthly * 12
+
+            if self.treatment_cost and float(self.treatment_cost) > 0:
+                self.payback_months = float(self.treatment_cost) / float(self.cost_savings_monthly) if self.cost_savings_monthly > 0 else None
+                self.roi = (float(self.cost_savings_annual) / float(self.treatment_cost) * 100) if self.treatment_cost else None
+
     def to_dict(self):
         """转换为字典"""
+        # 计算超期状态
+        self.calculate_overdue()
+
         return {
             'id': self.id,
             'meter_id': self.meter_id,
@@ -67,15 +136,53 @@ class AnomalyTreatment(db.Model):
             'anomaly_consumption': float(self.anomaly_consumption) if self.anomaly_consumption else None,
             'anomaly_z_score': float(self.anomaly_z_score) if self.anomaly_z_score else None,
             'anomaly_description': self.anomaly_description,
+
+            # 根本原因分类
+            'root_cause_category': self.root_cause_category,
+            'root_cause_subcategory': self.root_cause_subcategory,
+            'root_cause_confirmed': self.root_cause_confirmed,
+            'root_cause_notes': self.root_cause_notes,
+
+            # 基准数据
+            'baseline_consumption': float(self.baseline_consumption) if self.baseline_consumption else None,
+            'baseline_period': self.baseline_period,
+            'detection_threshold': float(self.detection_threshold) if self.detection_threshold else None,
+
+            # 状态和期限
             'status': self.status,
             'priority': self.priority,
+            'due_date': self.due_date.strftime('%Y-%m-%d') if self.due_date else None,
+            'is_overdue': self.is_overdue,
+            'overdue_days': self.overdue_days,
+
+            # 处理信息
             'assigned_to': self.assigned_to,
             'treatment_plan': self.treatment_plan,
             'treatment_actions': self.treatment_actions,
             'treatment_cost': float(self.treatment_cost) if self.treatment_cost else None,
+
+            # 验证信息
             'verification_date': self.verification_date.strftime('%Y-%m-%d') if self.verification_date else None,
             'verification_result': self.verification_result,
             'effectiveness_score': self.effectiveness_score,
+
+            # 效果量化
+            'post_treatment_consumption': float(self.post_treatment_consumption) if self.post_treatment_consumption else None,
+            'post_treatment_period': self.post_treatment_period,
+            'consumption_reduction': float(self.consumption_reduction) if self.consumption_reduction else None,
+            'consumption_reduction_rate': float(self.consumption_reduction_rate) if self.consumption_reduction_rate else None,
+            'cost_savings_monthly': float(self.cost_savings_monthly) if self.cost_savings_monthly else None,
+            'cost_savings_annual': float(self.cost_savings_annual) if self.cost_savings_annual else None,
+            'payback_months': float(self.payback_months) if self.payback_months else None,
+            'roi': float(self.roi) if self.roi else None,
+
+            # 二次验证
+            'second_verification_date': self.second_verification_date.strftime('%Y-%m-%d') if self.second_verification_date else None,
+            'second_verification_result': self.second_verification_result,
+            'second_effectiveness_score': self.second_effectiveness_score,
+            'effectiveness_trend': self.effectiveness_trend,
+
+            # 其他
             'notes': self.notes,
             'attachments': self.attachments,
             'created_at': self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,

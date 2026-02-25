@@ -346,3 +346,109 @@ class ExportService:
         file_path = os.path.join(Config.EXPORT_DIR, filename)
         wb.save(file_path)
         return file_path
+
+    @staticmethod
+    def export_community_monthly_excel(report_data):
+        """
+        导出小区月度费用汇总表（Excel格式）
+
+        Args:
+            report_data: get_community_monthly_report 返回的数据字典
+
+        Returns:
+            str: 生成文件的路径
+        """
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "月度电费汇总"
+
+        community_name = report_data.get('community_name', '未知小区')
+        months = report_data.get('months', [])
+        rows = report_data.get('rows', [])
+
+        from openpyxl.utils import get_column_letter
+
+        # 1. 标题
+        ws['A1'] = f'{community_name} 电费月度汇总表'
+        ws['A1'].font = Font(size=16, bold=True)
+        ws['A1'].alignment = Alignment(horizontal='center')
+        # 合并单元格：基础列(3) + 月份列 + 合计列(1)
+        last_col_idx = 3 + len(months) + 1
+        last_col_letter = get_column_letter(last_col_idx)
+        ws.merge_cells(f'A1:{last_col_letter}1')
+
+        # 2. 表头
+        headers = ['电表编号', '用电地址/项目', '电表类型'] + months + ['合计']
+        current_row = 3
+        
+        for col, header in enumerate(headers, 1):
+            cell = ws.cell(current_row, col, header)
+            cell.font = Font(bold=True, color='FFFFFF')
+            cell.fill = PatternFill(start_color='4472C4', end_color='4472C4', fill_type='solid')
+            cell.alignment = Alignment(horizontal='center', vertical='center')
+            
+        current_row += 1
+
+        # 3. 数据行
+        for data_row in rows:
+            # 基础数据
+            ws.cell(current_row, 1, data_row['meter_no'])
+            ws.cell(current_row, 2, data_row['location'])
+            ws.cell(current_row, 3, data_row['meter_type'])
+            
+            # 月份月份数据
+            col_idx = 4
+            for m in months:
+                amount = data_row['monthly_amounts'].get(m, 0)
+                ws.cell(current_row, col_idx, round(amount, 2))
+                col_idx += 1
+            
+            # 合计
+            ws.cell(current_row, col_idx, round(data_row['total_amount'], 2))
+            current_row += 1
+
+        # 4. 底部合计行
+        ws.cell(current_row, 1, '合计')
+        ws.merge_cells(f'A{current_row}:C{current_row}')
+        ws.cell(current_row, 1).font = Font(bold=True)
+        ws.cell(current_row, 1).alignment = Alignment(horizontal='right')
+
+        col_idx = 4
+        for m in months:
+            total_m = sum(r['monthly_amounts'].get(m, 0) for r in rows)
+            ws.cell(current_row, col_idx, round(total_m, 2)).font = Font(bold=True)
+            col_idx += 1
+        
+        grand_total = sum(r['total_amount'] for r in rows)
+        ws.cell(current_row, col_idx, round(grand_total, 2)).font = Font(bold=True)
+
+        # 5. 样式调整
+        # 调整列宽
+        ws.column_dimensions['A'].width = 25 # 编号
+        ws.column_dimensions['B'].width = 35 # 地址
+        ws.column_dimensions['C'].width = 15 # 类型
+        
+        # 月份列宽
+        for i in range(len(months) + 1):
+            col_letter = get_column_letter(4 + i)
+            ws.column_dimensions[col_letter].width = 12
+
+        # 边框
+        thin_border = Border(
+            left=Side(style='thin'),
+            right=Side(style='thin'),
+            top=Side(style='thin'),
+            bottom=Side(style='thin')
+        )
+
+        for r in range(3, current_row + 1):
+            for c in range(1, last_col_idx + 1):
+                ws.cell(r, c).border = thin_border
+
+        # 6. 保存
+        from config import Config
+        os.makedirs(Config.EXPORT_DIR, exist_ok=True)
+        filename = f'community_monthly_report_{datetime.now().strftime("%Y%m%d_%H%M%S")}.xlsx'
+        file_path = os.path.join(Config.EXPORT_DIR, filename)
+        wb.save(file_path)
+        return file_path

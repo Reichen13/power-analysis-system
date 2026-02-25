@@ -17,11 +17,6 @@ const routes = [
     component: () => import('@/views/Meter.vue')
   },
   {
-    path: '/import',
-    name: 'Import',
-    component: () => import('@/views/Import.vue')
-  },
-  {
     path: '/income',
     name: 'Income',
     component: () => import('@/views/Income.vue')
@@ -35,6 +30,11 @@ const routes = [
     path: '/analysis',
     name: 'Analysis',
     component: () => import('@/views/Analysis.vue')
+  },
+  {
+    path: '/community-analysis',
+    name: 'CommunityAnalysis',
+    component: () => import('@/views/CommunityAnalysis.vue')
   },
   {
     path: '/standardized-metrics',
@@ -55,6 +55,31 @@ const routes = [
     path: '/anomaly-treatment',
     name: 'AnomalyTreatment',
     component: () => import('@/views/AnomalyTreatmentWorkbench.vue')
+  },
+  {
+    path: '/treatment',
+    name: 'Treatment',
+    component: () => import('@/views/AnomalyTreatmentWorkbench.vue')
+  },
+  {
+    path: '/cost-analysis',
+    name: 'CostAnalysis',
+    component: () => import('@/views/CostAnalysis.vue')
+  },
+  {
+    path: '/cost-reduction',
+    name: 'CostReductionRecommendations',
+    component: () => import('@/views/CostReductionRecommendations.vue')
+  },
+  {
+    path: '/report',
+    name: 'Report',
+    component: () => import('@/views/Report.vue')
+  },
+  {
+    path: '/data-management',
+    name: 'DataManagement',
+    component: () => import('@/views/DataManagement.vue')
   }
 ]
 

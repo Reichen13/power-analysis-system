@@ -227,6 +227,22 @@
             <div class="el-upload__tip">仅支持xlsx/xls文件，单次最多上传1个文件</div>
           </template>
         </el-upload>
+
+        <!-- 小区名称输入框（可选） -->
+        <el-form :model="importFormData" label-width="100px" style="margin-top: 20px">
+          <el-form-item label="小区名称">
+            <el-input
+              v-model="importFormData.community_name"
+              placeholder="可选：如果文件中没有小区名称列，请在此输入"
+              clearable
+            />
+            <template #extra>
+              <div style="color: #909399; font-size: 12px; margin-top: 5px">
+                提示：如果文件包含"项目名称"或"小区名称"列，将优先使用文件中的内容
+              </div>
+            </template>
+          </el-form-item>
+        </el-form>
       </div>
 
       <!-- Step 2: 预览数据 -->
@@ -280,7 +296,8 @@
         >
           <template #sub-title>
             <p>成功导入：{{ importResult.success }} 条</p>
-            <p v-if="importResult.failed > 0">失败：{{ importResult.failed }} 条</p>
+            <p v-if="importResult.skipped > 0" style="color: #909399">跳过重复：{{ importResult.skipped }} 条</p>
+            <p v-if="importResult.failed > 0" style="color: #f56c6c">失败：{{ importResult.failed }} 条</p>
           </template>
           <template #extra>
             <div v-if="importResult.errors.length > 0" style="max-height: 200px; overflow-y: auto; text-align: left">
@@ -530,6 +547,9 @@ const uploadRef = ref(null)
 const uploadLoading = ref(false)
 const importLoading = ref(false)
 const uploadedFile = ref(null)
+const importFormData = ref({
+  community_name: ''
+})
 const previewData = ref({
   total: 0,
   valid: 0,
@@ -564,6 +584,7 @@ const downloadTemplate = async () => {
 const showImportDialog = () => {
   importStep.value = 0
   uploadedFile.value = null
+  importFormData.value.community_name = ''
   previewData.value = { total: 0, valid: 0, invalid: 0, communities: {}, records: [] }
   importResult.value = { success: 0, failed: 0, errors: [] }
   importDialogVisible.value = true
@@ -583,6 +604,9 @@ const handlePreviewImport = async () => {
   try {
     const formData = new FormData()
     formData.append('file', uploadedFile.value)
+    if (importFormData.value.community_name) {
+      formData.append('community_name', importFormData.value.community_name.trim())
+    }
 
     const result = await incomeApi.previewExcelImport(formData)
 

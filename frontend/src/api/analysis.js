@@ -20,7 +20,10 @@ const analysisApi = {
   // 数据导出
   exportAnomalyList: (params) => request.get('/analysis/export/anomaly-list', { params, responseType: 'blob' }),
   exportHealthScores: (params) => request.get('/analysis/export/health-scores', { params, responseType: 'blob' }),
-  exportStandardizedMetrics: (params) => request.get('/analysis/export/standardized-metrics', { params, responseType: 'blob' })
+  exportStandardizedMetrics: (params) => request.get('/analysis/export/standardized-metrics', { params, responseType: 'blob' }),
+  // 异常检测配置
+  getAnomalyConfig: () => request.get('/analysis/anomaly-config'),
+  updateAnomalyThreshold: (data) => request.put('/analysis/anomaly-config/thresholds', data)
 }
 
 export default analysisApi

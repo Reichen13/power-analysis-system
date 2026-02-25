@@ -42,7 +42,15 @@ class AnomalyTreatmentService:
                 priority=data.get('priority', 'normal'),
                 assigned_to=data.get('assigned_to'),
                 treatment_plan=data.get('treatment_plan'),
-                notes=data.get('notes')
+                notes=data.get('notes'),
+                # 新增字段
+                root_cause_category=data.get('root_cause_category'),
+                root_cause_subcategory=data.get('root_cause_subcategory'),
+                root_cause_notes=data.get('root_cause_notes'),
+                baseline_consumption=data.get('baseline_consumption'),
+                baseline_period=data.get('baseline_period'),
+                detection_threshold=data.get('detection_threshold'),
+                due_date=datetime.strptime(data['due_date'], '%Y-%m-%d').date() if data.get('due_date') else None
             )
 
             db.session.add(treatment)
@@ -130,6 +138,8 @@ class AnomalyTreatmentService:
         Returns:
             dict: 包含success状态、treatments列表和pagination信息
         """
+        from datetime import date, timedelta
+
         try:
             query = AnomalyTreatment.query
 
@@ -156,7 +166,47 @@ class AnomalyTreatmentService:
                 if filters.get('end_date'):
                     query = query.filter(AnomalyTreatment.anomaly_date <= filters['end_date'])
 
-            # 排序：优先级高的在前，创建时间倒序
+                # 超期筛选
+                if filters.get('overdue_filter'):
+                    today = date.today()
+                    overdue_filter = filters['overdue_filter']
+
+                    if overdue_filter == 'overdue':
+                        # 仅超期：截止日期已过且未完成
+                        query = query.filter(
+                            AnomalyTreatment.status.in_(['pending', 'processing']),
+                            AnomalyTreatment.due_date.isnot(None),
+                            AnomalyTreatment.due_date < today
+                        )
+                    elif overdue_filter == 'due_soon':
+                        # 即将超期：3天内到期
+                        three_days_later = today + timedelta(days=3)
+                        query = query.filter(
+                            AnomalyTreatment.status.in_(['pending', 'processing']),
+                            AnomalyTreatment.due_date.isnot(None),
+                            AnomalyTreatment.due_date >= today,
+                            AnomalyTreatment.due_date <= three_days_later
+                        )
+                    elif overdue_filter == 'not_overdue':
+                        # 未超期
+                        query = query.filter(
+                            or_(
+                                AnomalyTreatment.due_date.is_(None),
+                                AnomalyTreatment.due_date >= today,
+                                AnomalyTreatment.status.in_(['resolved', 'closed'])
+                            )
+                        )
+
+            # 排序：超期的优先，然后按优先级，最后按创建时间
+            today = date.today()
+            overdue_order = db.case(
+                (and_(
+                    AnomalyTreatment.due_date.isnot(None),
+                    AnomalyTreatment.due_date < today,
+                    AnomalyTreatment.status.in_(['pending', 'processing'])
+                ), 0),
+                else_=1
+            )
             priority_order = db.case(
                 (AnomalyTreatment.priority == 'urgent', 1),
                 (AnomalyTreatment.priority == 'high', 2),
@@ -164,7 +214,7 @@ class AnomalyTreatmentService:
                 (AnomalyTreatment.priority == 'low', 4),
                 else_=5
             )
-            query = query.order_by(priority_order, AnomalyTreatment.created_at.desc())
+            query = query.order_by(overdue_order, priority_order, AnomalyTreatment.created_at.desc())
 
             # 分页
             pagination = query.paginate(page=page, per_page=page_size, error_out=False)
@@ -183,11 +233,16 @@ class AnomalyTreatmentService:
                         days_open = (treatment.resolved_at - treatment.created_at).days
                         treatment_dict['days_open'] = days_open
 
+                # 计算超期状态
+                treatment.calculate_overdue()
+                treatment_dict['is_overdue'] = treatment.is_overdue
+                treatment_dict['overdue_days'] = treatment.overdue_days
+
                 treatments.append(treatment_dict)
 
             return {
                 'success': True,
-                'treatments': treatments,
+                'data': treatments,
                 'pagination': {
                     'page': pagination.page,
                     'page_size': pagination.per_page,
@@ -290,6 +345,8 @@ class AnomalyTreatmentService:
                     'processing': processing,
                     'resolved': resolved,
                     'closed': closed,
+                    'urgent': by_priority['urgent'],
+                    'high': by_priority['high'],
                     'avg_resolution_days': avg_resolution_days,
                     'resolution_rate': resolution_rate,
                     'by_priority': by_priority,

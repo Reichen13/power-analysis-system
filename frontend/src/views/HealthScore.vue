@@ -47,6 +47,104 @@
       </el-form>
     </el-card>
 
+    <!-- 评分维度说明 -->
+    <el-card shadow="hover" class="dimension-card">
+      <template #header>
+        <div class="card-header">
+          <span>评分维度说明</span>
+          <el-button type="text" @click="showDimensionHelp = !showDimensionHelp">
+            {{ showDimensionHelp ? '收起' : '展开' }}
+          </el-button>
+        </div>
+      </template>
+      <el-collapse-transition>
+        <div v-show="showDimensionHelp">
+          <el-row :gutter="20">
+            <el-col :span="6">
+              <div class="dimension-item stability">
+                <div class="dimension-header">
+                  <el-icon><DataLine /></el-icon>
+                  <span>稳定性（40分）</span>
+                </div>
+                <div class="dimension-desc">
+                  <p><strong>评估内容：</strong>用电量的波动程度</p>
+                  <p><strong>计算方法：</strong>基于变异系数（CV = 标准差/平均值）</p>
+                  <p><strong>评分标准：</strong></p>
+                  <ul>
+                    <li>CV ≤ 0.1：满分40分（非常稳定）</li>
+                    <li>CV ≤ 0.2：32分（较稳定）</li>
+                    <li>CV ≤ 0.3：24分（一般）</li>
+                    <li>CV ≤ 0.5：16分（波动较大）</li>
+                    <li>CV > 0.5：8分（波动剧烈）</li>
+                  </ul>
+                </div>
+              </div>
+            </el-col>
+            <el-col :span="6">
+              <div class="dimension-item rationality">
+                <div class="dimension-header">
+                  <el-icon><Histogram /></el-icon>
+                  <span>合理性（30分）</span>
+                </div>
+                <div class="dimension-desc">
+                  <p><strong>评估内容：</strong>用电量是否在合理范围内</p>
+                  <p><strong>计算方法：</strong>与同类型电表平均值对比</p>
+                  <p><strong>评分标准：</strong></p>
+                  <ul>
+                    <li>偏差 ≤ 10%：满分30分</li>
+                    <li>偏差 ≤ 20%：24分</li>
+                    <li>偏差 ≤ 30%：18分</li>
+                    <li>偏差 ≤ 50%：12分</li>
+                    <li>偏差 > 50%：6分</li>
+                  </ul>
+                </div>
+              </div>
+            </el-col>
+            <el-col :span="6">
+              <div class="dimension-item economy">
+                <div class="dimension-header">
+                  <el-icon><Money /></el-icon>
+                  <span>经济性（20分）</span>
+                </div>
+                <div class="dimension-desc">
+                  <p><strong>评估内容：</strong>单位电费成本是否合理</p>
+                  <p><strong>计算方法：</strong>单位成本 = 总电费/总用电量</p>
+                  <p><strong>评分标准：</strong></p>
+                  <ul>
+                    <li>≤ 0.6元/kWh：满分20分</li>
+                    <li>≤ 0.8元/kWh：16分</li>
+                    <li>≤ 1.0元/kWh：12分</li>
+                    <li>≤ 1.2元/kWh：8分</li>
+                    <li>> 1.2元/kWh：4分</li>
+                  </ul>
+                </div>
+              </div>
+            </el-col>
+            <el-col :span="6">
+              <div class="dimension-item trend">
+                <div class="dimension-header">
+                  <el-icon><TrendCharts /></el-icon>
+                  <span>趋势性（10分）</span>
+                </div>
+                <div class="dimension-desc">
+                  <p><strong>评估内容：</strong>用电量变化趋势</p>
+                  <p><strong>计算方法：</strong>近期与历史平均对比</p>
+                  <p><strong>评分标准：</strong></p>
+                  <ul>
+                    <li>下降趋势：满分10分（节能改善）</li>
+                    <li>基本持平：8分（稳定运行）</li>
+                    <li>轻微上升：6分（需关注）</li>
+                    <li>明显上升：4分（需排查）</li>
+                    <li>急剧上升：2分（异常警告）</li>
+                  </ul>
+                </div>
+              </div>
+            </el-col>
+          </el-row>
+        </div>
+      </el-collapse-transition>
+    </el-card>
+
     <!-- 统计卡片 -->
     <el-row :gutter="20" v-if="statistics">
       <el-col :span="6">
@@ -288,7 +386,11 @@ import {
   View,
   Warning,
   CircleClose,
-  Download
+  Download,
+  DataLine,
+  Histogram,
+  Money,
+  TrendCharts
 } from '@element-plus/icons-vue'
 import analysisApi from '../api/analysis'
 import communityApi from '../api/community'
@@ -300,6 +402,7 @@ const healthScores = ref([])
 const statistics = ref(null)
 const detailDialogVisible = ref(false)
 const selectedScore = ref(null)
+const showDimensionHelp = ref(true)
 
 // 筛选条件
 const filterForm = ref({
@@ -582,5 +685,78 @@ onMounted(() => {
 .detail-desc {
   font-size: 12px;
   color: #909399;
+}
+
+/* 评分维度说明样式 */
+.dimension-card {
+  margin-bottom: 20px;
+}
+
+.dimension-item {
+  padding: 15px;
+  border-radius: 8px;
+  background: #f5f7fa;
+  height: 100%;
+}
+
+.dimension-item.stability {
+  border-left: 4px solid #409EFF;
+}
+
+.dimension-item.rationality {
+  border-left: 4px solid #67C23A;
+}
+
+.dimension-item.economy {
+  border-left: 4px solid #E6A23C;
+}
+
+.dimension-item.trend {
+  border-left: 4px solid #909399;
+}
+
+.dimension-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: bold;
+  color: #303133;
+  margin-bottom: 12px;
+}
+
+.dimension-item.stability .dimension-header {
+  color: #409EFF;
+}
+
+.dimension-item.rationality .dimension-header {
+  color: #67C23A;
+}
+
+.dimension-item.economy .dimension-header {
+  color: #E6A23C;
+}
+
+.dimension-item.trend .dimension-header {
+  color: #909399;
+}
+
+.dimension-desc {
+  font-size: 13px;
+  color: #606266;
+  line-height: 1.6;
+}
+
+.dimension-desc p {
+  margin: 0 0 8px 0;
+}
+
+.dimension-desc ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.dimension-desc li {
+  margin-bottom: 4px;
 }
 </style>

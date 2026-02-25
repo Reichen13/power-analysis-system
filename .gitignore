@@ -65,3 +65,30 @@ data/exports/*
 # Environment
 .env
 .env.local
+
+# Data sources and Excel files
+*.xlsx
+*.xls
+~$*.xlsx
+~$*.xls
+
+# Local debug scripts
+debug_*.py
+check_*.py
+test_*.py
+!backend/tests/
+
+# Temporary task logs and progress reports
+Task*.md
+Bug修复记录*.md
+*进度*.md
+*总结*.md
+*记录*.md
+问题修复*.md
+问题解决*.md
+系统就绪报告.md
+系统功能测试指南.md
+!README.md
+!CLAUDE.md
+!QUICKSTART.md
+!GITHUB_UPLOAD_GUIDE.md

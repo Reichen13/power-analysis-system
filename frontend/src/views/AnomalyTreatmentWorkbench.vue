@@ -2,8 +2,8 @@
   <div class="treatment-workbench">
     <!-- 统计卡片 -->
     <el-row :gutter="20" style="margin-bottom: 20px">
-      <el-col :span="6">
-        <el-card shadow="hover" class="stat-card pending">
+      <el-col :span="5">
+        <el-card shadow="hover" class="stat-card pending" @click="filterByStatus('pending')">
           <div class="stat-content">
             <div class="stat-icon">
               <el-icon :size="40"><Clock /></el-icon>
@@ -15,8 +15,8 @@
           </div>
         </el-card>
       </el-col>
-      <el-col :span="6">
-        <el-card shadow="hover" class="stat-card processing">
+      <el-col :span="5">
+        <el-card shadow="hover" class="stat-card processing" @click="filterByStatus('processing')">
           <div class="stat-content">
             <div class="stat-icon">
               <el-icon :size="40"><Loading /></el-icon>
@@ -28,8 +28,8 @@
           </div>
         </el-card>
       </el-col>
-      <el-col :span="6">
-        <el-card shadow="hover" class="stat-card resolved">
+      <el-col :span="5">
+        <el-card shadow="hover" class="stat-card resolved" @click="filterByStatus('resolved')">
           <div class="stat-content">
             <div class="stat-icon">
               <el-icon :size="40"><CircleCheck /></el-icon>
@@ -41,7 +41,20 @@
           </div>
         </el-card>
       </el-col>
-      <el-col :span="6">
+      <el-col :span="5">
+        <el-card shadow="hover" class="stat-card overdue" :class="{ 'alert-pulse': overdueStatistics.count > 0 }" @click="filterByOverdue">
+          <div class="stat-content">
+            <div class="stat-icon">
+              <el-icon :size="40"><Warning /></el-icon>
+            </div>
+            <div class="stat-info">
+              <div class="stat-label">超期未处理</div>
+              <div class="stat-value">{{ overdueStatistics.count || 0 }}</div>
+            </div>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :span="4">
         <el-card shadow="hover" class="stat-card avg-days">
           <div class="stat-content">
             <div class="stat-icon">
@@ -75,6 +88,13 @@
             <el-option label="低" value="low" />
           </el-select>
         </el-form-item>
+        <el-form-item label="超期状态">
+          <el-select v-model="filters.overdue" placeholder="全部" clearable style="width: 120px">
+            <el-option label="仅超期" value="overdue" />
+            <el-option label="即将超期" value="due_soon" />
+            <el-option label="未超期" value="not_overdue" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="责任人">
           <el-input v-model="filters.assigned_to" placeholder="输入责任人" clearable style="width: 120px" />
         </el-form-item>
@@ -106,6 +126,7 @@
         :data="treatments"
         stripe
         style="width: 100%"
+        :row-class-name="getRowClassName"
       >
         <el-table-column type="expand">
           <template #default="{ row }">
@@ -143,9 +164,24 @@
           </template>
         </el-table-column>
         <el-table-column prop="assigned_to" label="责任人" width="100" />
-        <el-table-column prop="days_open" label="已开启" width="80">
+        <el-table-column prop="due_date" label="截止日期" width="110">
           <template #default="{ row }">
-            {{ row.days_open }} 天
+            <span v-if="row.due_date" :class="getDueDateClass(row)">
+              {{ row.due_date }}
+              <el-icon v-if="row.is_overdue" style="color: #F56C6C; margin-left: 4px"><Warning /></el-icon>
+            </span>
+            <span v-else style="color: #999">未设置</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="overdue_days" label="超期" width="80">
+          <template #default="{ row }">
+            <el-tag v-if="row.is_overdue" type="danger" size="small">
+              {{ row.overdue_days }} 天
+            </el-tag>
+            <span v-else-if="getDaysUntilDue(row) !== null && getDaysUntilDue(row) <= 3" style="color: #E6A23C">
+              剩 {{ getDaysUntilDue(row) }} 天
+            </span>
+            <span v-else style="color: #999">-</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="280" fixed="right">
@@ -459,6 +495,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
+import { Warning } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const API_BASE_URL = 'http://127.0.0.1:5000/api'
@@ -479,13 +516,20 @@ const statistics = reactive({
   avg_resolution_days: 0
 })
 
+// 超期统计
+const overdueStatistics = reactive({
+  count: 0,
+  maxDays: 0
+})
+
 // 筛选条件
 const filters = reactive({
   status: '',
   priority: '',
   assigned_to: '',
   meter_no: '',
-  dateRange: []
+  dateRange: [],
+  overdue: ''
 })
 
 // 分页
@@ -521,7 +565,13 @@ const formData = reactive({
   priority: 'normal',
   assigned_to: '',
   treatment_plan: '',
-  notes: ''
+  notes: '',
+  // 新增字段
+  root_cause_category: '',
+  root_cause_subcategory: '',
+  root_cause_notes: '',
+  baseline_consumption: null,
+  due_date: ''
 })
 
 const formRules = {
@@ -535,13 +585,53 @@ const verifyFormRef = ref(null)
 const verifyFormData = reactive({
   verification_date: '',
   verification_result: '',
-  effectiveness_score: 3
+  effectiveness_score: 3,
+  // 新增：效果量化字段
+  post_treatment_consumption: null,
+  post_treatment_period: '',
+  unit_price: 0.8
 })
 
 const verifyFormRules = {
   verification_date: [{ required: true, message: '请选择验证日期', trigger: 'change' }],
   verification_result: [{ required: true, message: '请输入验证结果', trigger: 'blur' }],
   effectiveness_score: [{ required: true, message: '请评分', trigger: 'change' }]
+}
+
+// 根本原因分类选项
+const rootCauseCategories = [
+  { value: 'seasonal', label: '季节性因素', description: '正常的季节性波动，通常无需处理' },
+  { value: 'equipment', label: '设备因素', description: '设备相关问题，需要检修或更换' },
+  { value: 'human', label: '人为因素', description: '人为操作导致的异常' },
+  { value: 'management', label: '管理因素', description: '管理或计费相关变化' },
+  { value: 'unknown', label: '待确认', description: '需要现场核查确认原因' }
+]
+
+const rootCauseSubcategories = {
+  seasonal: [
+    { value: 'normal_seasonal', label: '正常季节波动' },
+    { value: 'extreme_weather', label: '极端天气影响' },
+    { value: 'holiday_effect', label: '节假日影响' }
+  ],
+  equipment: [
+    { value: 'equipment_fault', label: '设备故障' },
+    { value: 'equipment_aging', label: '设备老化' },
+    { value: 'parameter_abnormal', label: '参数异常' },
+    { value: 'new_equipment', label: '新增设备' }
+  ],
+  human: [
+    { value: 'unauthorized_use', label: '违规用电' },
+    { value: 'temporary_construction', label: '临时施工' },
+    { value: 'data_entry_error', label: '数据录入错误' }
+  ],
+  management: [
+    { value: 'billing_change', label: '计费方式变更' },
+    { value: 'price_adjustment', label: '电价调整' },
+    { value: 'meter_reading_cycle', label: '抄表周期异常' }
+  ],
+  unknown: [
+    { value: 'unknown', label: '待确认' }
+  ]
 }
 
 // 加载统计数据
@@ -553,6 +643,21 @@ const loadStatistics = async () => {
     }
   } catch (error) {
     console.error('加载统计数据失败:', error)
+  }
+}
+
+// 加载超期统计
+const loadOverdueStatistics = async () => {
+  try {
+    const response = await axios.get(`${API_BASE_URL}/anomaly-treatments/overdue`)
+    if (response.data.success) {
+      overdueStatistics.count = response.data.count
+      if (response.data.data && response.data.data.length > 0) {
+        overdueStatistics.maxDays = Math.max(...response.data.data.map(t => t.overdue_days || 0))
+      }
+    }
+  } catch (error) {
+    console.error('加载超期统计失败:', error)
   }
 }
 
@@ -572,6 +677,12 @@ const loadTreatments = async () => {
       params.end_date = filters.dateRange[1]
     }
     delete params.dateRange
+
+    // 处理超期筛选
+    if (filters.overdue) {
+      params.overdue_filter = filters.overdue
+    }
+    delete params.overdue
 
     const response = await axios.get(`${API_BASE_URL}/anomaly-treatments`, { params })
     if (response.data.success) {
@@ -642,7 +753,22 @@ const resetFilters = () => {
   filters.assigned_to = ''
   filters.meter_no = ''
   filters.dateRange = []
+  filters.overdue = ''
   pagination.page = 1
+  loadTreatments()
+}
+
+// 按状态筛选
+const filterByStatus = (status) => {
+  resetFilters()
+  filters.status = status
+  loadTreatments()
+}
+
+// 按超期筛选
+const filterByOverdue = () => {
+  resetFilters()
+  filters.overdue = 'overdue'
   loadTreatments()
 }
 
@@ -889,12 +1015,55 @@ const getAnomalyTypeName = (type) => {
   return map[type] || type
 }
 
+// 超期相关辅助函数
+const getRowClassName = ({ row }) => {
+  if (row.is_overdue) {
+    return 'overdue-row'
+  }
+  const daysUntilDue = getDaysUntilDue(row)
+  if (daysUntilDue !== null && daysUntilDue <= 3 && daysUntilDue >= 0) {
+    return 'due-soon-row'
+  }
+  return ''
+}
+
+const getDueDateClass = (row) => {
+  if (row.is_overdue) {
+    return 'overdue-date'
+  }
+  const daysUntilDue = getDaysUntilDue(row)
+  if (daysUntilDue !== null && daysUntilDue <= 3) {
+    return 'due-soon-date'
+  }
+  return ''
+}
+
+const getDaysUntilDue = (row) => {
+  if (!row.due_date || row.status === 'resolved' || row.status === 'closed') {
+    return null
+  }
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const dueDate = new Date(row.due_date)
+  dueDate.setHours(0, 0, 0, 0)
+  const diffTime = dueDate - today
+  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
+  return diffDays
+}
+
 // 生命周期
 onMounted(() => {
   loadStatistics()
-  loadTreatments()
+  loadOverdueStatistics()
   loadCommunities()
   loadTemplates()
+
+  // 检查URL参数是否有超期筛选
+  if (route.query.filter === 'overdue') {
+    filters.overdue = 'overdue'
+  }
+
+  loadTreatments()
 
   // 检查是否从异常仪表盘跳转过来
   if (route.query.action === 'create' && route.query.data) {
@@ -922,14 +1091,28 @@ onMounted(() => {
           // 填充表单数据
           formData.meter_id = treatmentData.meter_id
           formData.anomaly_date = treatmentData.anomaly_date
-          formData.anomaly_type = treatmentData.anomaly_type || 'continuous_high'
+          formData.anomaly_type = treatmentData.anomaly_type || 'unknown'
           formData.anomaly_description = treatmentData.anomaly_description || ''
           formData.priority = treatmentData.priority || 'normal'
+          formData.baseline_consumption = treatmentData.baseline_mean || null
+
+          // 自动填充根本原因分类
+          if (treatmentData.suggested_root_cause) {
+            formData.root_cause_category = treatmentData.suggested_root_cause.category || ''
+            formData.root_cause_subcategory = treatmentData.suggested_root_cause.subcategory || ''
+          }
+
+          // 自动设置处理期限（根据优先级）
+          const dueDays = { urgent: 3, high: 7, normal: 14, low: 30 }
+          const days = dueDays[formData.priority] || 14
+          const dueDate = new Date()
+          dueDate.setDate(dueDate.getDate() + days)
+          formData.due_date = dueDate.toISOString().split('T')[0]
 
           // 自动生成整改建议
           if (treatmentData.anomaly_reasons && treatmentData.anomaly_reasons.length > 0) {
             const suggestions = treatmentData.anomaly_reasons
-              .map((r, idx) => `${idx + 1}. ${r.suggestion || r.description || ''}`)
+              .map((r, idx) => `${idx + 1}. ${r.action_suggestion || r.description || ''}`)
               .join('\n')
             formData.treatment_plan = `针对异常情况建议采取以下措施：\n${suggestions}`
           }
@@ -998,6 +1181,11 @@ onMounted(() => {
   color: #722ed1;
 }
 
+.stat-card.overdue .stat-icon {
+  background-color: #fff1f0;
+  color: #f5222d;
+}
+
 .stat-info {
   flex: 1;
 }
@@ -1012,5 +1200,48 @@ onMounted(() => {
   font-size: 28px;
   font-weight: bold;
   color: #333;
+}
+
+/* 超期相关样式 */
+.alert-pulse {
+  animation: pulse 2s infinite;
+  border: 2px solid #F56C6C;
+}
+
+@keyframes pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(245, 108, 108, 0.4);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgba(245, 108, 108, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 108, 108, 0);
+  }
+}
+
+:deep(.overdue-row) {
+  background-color: #fff1f0 !important;
+}
+
+:deep(.overdue-row:hover > td) {
+  background-color: #ffccc7 !important;
+}
+
+:deep(.due-soon-row) {
+  background-color: #fffbe6 !important;
+}
+
+:deep(.due-soon-row:hover > td) {
+  background-color: #fff1b8 !important;
+}
+
+.overdue-date {
+  color: #f5222d;
+  font-weight: bold;
+}
+
+.due-soon-date {
+  color: #faad14;
 }
 </style>
