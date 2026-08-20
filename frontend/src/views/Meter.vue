@@ -21,7 +21,7 @@
             </el-select>
             <el-button @click="downloadTemplate">
               <el-icon><Download /></el-icon>
-              下载模板
+              下载 Excel 模板
             </el-button>
             <el-button type="warning" @click="showImportDialog">
               <el-icon><Upload /></el-icon>
@@ -70,6 +70,10 @@
                 </el-descriptions-item>
                 <el-descriptions-item label="责任人">{{ row.responsible_person || '未设置' }}</el-descriptions-item>
                 <el-descriptions-item label="维护周期">{{ row.maintenance_cycle || '未设置' }}</el-descriptions-item>
+                <el-descriptions-item label="计量角色">{{ meterRoleLabel(row.meter_role) }}</el-descriptions-item>
+                <el-descriptions-item label="上级电表">{{ row.parent_meter_no || '无' }}</el-descriptions-item>
+                <el-descriptions-item label="配电回路">{{ row.circuit_name || '未设置' }}</el-descriptions-item>
+                <el-descriptions-item label="主要设备">{{ row.equipment_name || '未设置' }}</el-descriptions-item>
                 <el-descriptions-item label="备注">{{ row.description || '无' }}</el-descriptions-item>
               </el-descriptions>
             </div>
@@ -79,6 +83,9 @@
         <el-table-column prop="meter_no" label="电表编号" min-width="120" />
         <el-table-column prop="community_name" label="所属小区" width="130" />
         <el-table-column prop="meter_type" label="电表类型" width="110" />
+        <el-table-column label="计量角色" width="100">
+          <template #default="{ row }">{{ meterRoleLabel(row.meter_role) }}</template>
+        </el-table-column>
         <el-table-column prop="location" label="安装位置" min-width="160" show-overflow-tooltip />
         <el-table-column label="标签" width="140">
           <template #default="{ row }">
@@ -141,7 +148,7 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="所属小区" prop="community_id">
-              <el-select v-model="formData.community_id" placeholder="请选择小区" style="width: 100%">
+              <el-select v-model="formData.community_id" placeholder="请选择小区" style="width: 100%" @change="handleFormCommunityChange">
                 <el-option
                   v-for="comm in communities"
                   :key="comm.id"
@@ -178,6 +185,57 @@
         <el-form-item label="安装位置" prop="location">
           <el-input v-model="formData.location" placeholder="请输入安装位置" />
         </el-form-item>
+
+        <el-divider content-position="left"><b>供配电关系</b></el-divider>
+        <el-alert
+          title="边界表用于与其全部直接下级分表做月度电量平衡；系统只生成排查候选，不据此直接认定偷接或浪费。"
+          type="info"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 16px"
+        />
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="计量角色">
+              <el-select v-model="formData.meter_role" style="width: 100%" @change="handleRoleChange">
+                <el-option label="独立电表" value="standalone" />
+                <el-option label="供电边界表" value="boundary" />
+                <el-option label="下级分表" value="submeter" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="上级电表">
+              <el-select
+                v-model="formData.parent_meter_id"
+                placeholder="选择同小区上级边界表"
+                clearable
+                filterable
+                :disabled="formData.meter_role === 'boundary'"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="meter in parentMeterOptions"
+                  :key="meter.id"
+                  :label="`${meter.meter_no}${meter.circuit_name ? ' · ' + meter.circuit_name : ''}`"
+                  :value="meter.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="配电回路">
+              <el-input v-model="formData.circuit_name" placeholder="如：1号配电房/照明总路" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="主要设备">
+              <el-input v-model="formData.equipment_name" placeholder="如：1-3号电梯、车库照明" />
+            </el-form-item>
+          </el-col>
+        </el-row>
 
         <!-- 精细化标签 -->
         <el-divider content-position="left"><b>精细化管理标签</b></el-divider>
@@ -304,20 +362,41 @@
           </el-form-item>
         </el-form>
 
+        <el-card v-if="mappingState.required" shadow="never" style="margin-bottom: 20px; border-color: #d97706">
+          <template #header>
+            <strong>确认自定义表格字段</strong>
+          </template>
+          <el-alert
+            title="系统没有擅自猜列。请把原表列名对应到系统字段，然后再次点击“预览数据”。"
+            type="warning"
+            :closable="false"
+            style="margin-bottom: 14px"
+          />
+          <el-row :gutter="12">
+            <el-col v-for="field in powerMappingFields" :key="field.key" :span="12">
+              <el-form-item :label="field.label" :required="field.required" label-width="110px">
+                <el-select v-model="mappingState.fields[field.key]" clearable filterable placeholder="选择原表列" style="width: 100%">
+                  <el-option v-for="column in mappingState.columns" :key="column" :label="column" :value="column" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </el-card>
+
         <el-upload
           ref="uploadRef"
           drag
           :auto-upload="false"
           :limit="1"
           :on-change="handleFileChange"
-          accept=".xlsx,.xls"
+          accept=".xlsx,.xls,.csv"
         >
           <el-icon class="el-icon--upload"><upload-filled /></el-icon>
           <div class="el-upload__text">
             拖拽文件到此处或 <em>点击上传</em>
           </div>
           <template #tip>
-            <div class="el-upload__tip">仅支持xlsx/xls文件，单次最多上传1个文件</div>
+            <div class="el-upload__tip">支持 xlsx/xls/csv，单次最多上传1个文件</div>
           </template>
         </el-upload>
       </div>
@@ -346,9 +425,8 @@
               ⚠️ 建议返回上一步指定小区名称
             </span>
           </div>
-          <div v-if="previewData.merge_info?.merged_records > 0" style="margin-top: 5px">
-            <strong>主备表合并：</strong>已自动合并 {{ previewData.merge_info.merged_records }} 条主备表记录
-            （原始 {{ previewData.merge_info.original_total }} 条 → 合并后 {{ previewData.merge_info.after_merge_total }} 条）
+          <div style="margin-top: 5px">
+            <strong>主备表处理：</strong>导入时保留每块物理电表明细，不按地址文字自动合并；请在“线路与现场知识”中建立供电组合后按组合分析。
           </div>
         </el-alert>
 
@@ -468,14 +546,18 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, onMounted, computed } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { communityApi, meterApi, analysisApi } from '@/api'
 import { Plus, Download, Upload, UploadFilled } from '@element-plus/icons-vue'
+import { downloadXlsx } from '@/utils/download'
 
+const route = useRoute()
 const loading = ref(false)
 const submitLoading = ref(false)
 const meters = ref([])
+const allMeterOptions = ref([])
 const communities = ref([])
 const selectedCommunity = ref(null)
 const dialogVisible = ref(false)
@@ -498,6 +580,10 @@ const emptyForm = () => ({
   location: '',
   description: '',
   is_active: true,
+  meter_role: 'standalone',
+  parent_meter_id: null,
+  circuit_name: '',
+  equipment_name: '',
   function_tags: [],
   area_tag: '',
   control_mode: '',
@@ -508,6 +594,18 @@ const emptyForm = () => ({
 })
 
 const formData = ref(emptyForm())
+
+const meterRoleLabel = (role) => ({
+  boundary: '供电边界表',
+  submeter: '下级分表',
+  standalone: '独立电表'
+}[role] || '独立电表')
+
+const parentMeterOptions = computed(() => allMeterOptions.value.filter(item => (
+  item.community_id === formData.value.community_id &&
+  item.id !== editId.value &&
+  item.meter_role !== 'submeter'
+)))
 
 const rules = {
   meter_no: [{ required: true, message: '请输入电表编号', trigger: 'blur' }],
@@ -523,10 +621,26 @@ const uploadLoading = ref(false)
 const importLoading = ref(false)
 const uploadedFile = ref(null)
 const importFormData = ref({ community_name: '' })
+const powerMappingFields = [
+  { key: 'meter_no', label: '电表编号', required: true },
+  { key: 'community_name', label: '小区名称', required: false },
+  { key: 'record_month', label: '费用月份', required: true },
+  { key: 'consumption', label: '用电量', required: true },
+  { key: 'amount', label: '电费金额', required: true },
+  { key: 'location', label: '电表位置', required: false },
+  { key: 'previous_reading', label: '上期示数', required: false },
+  { key: 'current_reading', label: '本期示数', required: false },
+  { key: 'multiplier', label: '倍率', required: false },
+  { key: 'billing_start', label: '计费开始', required: false },
+  { key: 'billing_end', label: '计费结束', required: false },
+  { key: 'peak_consumption', label: '峰期电量', required: false },
+  { key: 'valley_consumption', label: '谷期电量', required: false }
+]
+const mappingState = ref({ required: false, columns: [], fields: {}, selectedSheet: '' })
 const previewData = ref({
   total: 0, valid: 0, invalid: 0,
   new_communities: [], new_meters: [],
-  records: [], temp_file: '', community_name: ''
+  records: [], batch_id: '', community_name: ''
 })
 const importResult = ref({
   success: 0, failed: 0,
@@ -559,6 +673,27 @@ const loadData = async () => {
     ElMessage.error('加载数据失败')
   } finally {
     loading.value = false
+  }
+}
+
+const loadMeterOptions = async () => {
+  try {
+    const result = await meterApi.options()
+    if (result.success) allMeterOptions.value = result.data
+  } catch (error) {
+    console.error('加载电表拓扑选项失败:', error)
+  }
+}
+
+const handleFormCommunityChange = () => {
+  if (!parentMeterOptions.value.some(item => item.id === formData.value.parent_meter_id)) {
+    formData.value.parent_meter_id = null
+  }
+}
+
+const handleRoleChange = (role) => {
+  if (role === 'boundary' || role === 'standalone') {
+    formData.value.parent_meter_id = null
   }
 }
 
@@ -606,7 +741,7 @@ const handleSubmit = async () => {
     if (result.success) {
       ElMessage.success(result.message || '操作成功')
       dialogVisible.value = false
-      loadData()
+      await Promise.all([loadData(), loadMeterOptions()])
     } else {
       ElMessage.error(result.message || '操作失败')
     }
@@ -637,7 +772,7 @@ const handleDelete = async (id) => {
     const result = await meterApi.delete(id)
     if (result.success) {
       ElMessage.success('删除成功')
-      loadData()
+      await Promise.all([loadData(), loadMeterOptions()])
     } else {
       ElMessage.error(result.message || '删除失败')
     }
@@ -650,30 +785,29 @@ const handleDelete = async (id) => {
 const downloadTemplate = async () => {
   try {
     const response = await analysisApi.downloadTemplate()
-    const url = window.URL.createObjectURL(new Blob([response]))
-    const link = document.createElement('a')
-    link.href = url
-    link.setAttribute('download', '用电数据导入模板.xlsx')
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
-    ElMessage.success('模板下载成功')
+    await downloadXlsx(response, '用电数据导入模板.xlsx')
+    ElMessage.success('已开始下载 Excel 模板，请在浏览器下载列表中打开')
   } catch (error) {
-    ElMessage.error('模板下载失败')
+    ElMessage.error(error.message || '模板下载失败')
   }
 }
 
 const showImportDialog = () => {
   importStep.value = 0
   uploadedFile.value = null
-  importFormData.value = { community_name: '' }
-  previewData.value = { total: 0, valid: 0, invalid: 0, new_communities: [], new_meters: [], records: [], temp_file: '', community_name: '' }
+  importFormData.value = {
+    community_name: communities.value.find(item => item.id === selectedCommunity.value)?.name || ''
+  }
+  mappingState.value = { required: false, columns: [], fields: {}, selectedSheet: '' }
+  previewData.value = { total: 0, valid: 0, invalid: 0, new_communities: [], new_meters: [], records: [], batch_id: '', community_name: '' }
   importResult.value = { success: 0, failed: 0, meters_created: 0, communities_created: 0, errors: [] }
   importDialogVisible.value = true
 }
 
-const handleFileChange = (file) => { uploadedFile.value = file.raw }
+const handleFileChange = (file) => {
+  uploadedFile.value = file.raw
+  mappingState.value = { required: false, columns: [], fields: {}, selectedSheet: '' }
+}
 
 const handlePreviewImport = async () => {
   if (!uploadedFile.value) { ElMessage.warning('请先选择文件'); return }
@@ -684,12 +818,25 @@ const handlePreviewImport = async () => {
     if (importFormData.value.community_name) {
       formDataObj.append('community_name', importFormData.value.community_name.trim())
     }
+    if (mappingState.value.required) {
+      formDataObj.append('mapping', JSON.stringify(mappingState.value.fields))
+      if (mappingState.value.selectedSheet) formDataObj.append('sheet_name', mappingState.value.selectedSheet)
+    }
     const result = await analysisApi.previewImport(formDataObj)
     if (result.success) {
+      mappingState.value.required = false
       previewData.value = result.data
       previewData.value.community_name = importFormData.value.community_name || result.data.multi_sheet_info?.community_name || ''
       importStep.value = 1
       result.data.invalid > 0 ? ElMessage.warning(`有${result.data.invalid}条无效数据，请检查`) : ElMessage.success('数据验证通过，可以导入')
+    } else if (result.mapping_required) {
+      mappingState.value = {
+        required: true,
+        columns: result.data?.columns || [],
+        fields: { ...(result.data?.suggested_mapping || {}) },
+        selectedSheet: result.data?.selected_sheet || ''
+      }
+      ElMessage.warning('请确认自定义表格字段映射后再次预览')
     } else {
       ElMessage.error(result.message || '文件解析失败')
     }
@@ -703,13 +850,10 @@ const handlePreviewImport = async () => {
 const handleConfirmImport = async () => {
   const validRecords = previewData.value.records.filter(r => r.valid)
   if (validRecords.length === 0) { ElMessage.warning('没有有效数据可导入'); return }
+  if (!previewData.value.batch_id) { ElMessage.error('导入批次已失效，请重新上传'); return }
   importLoading.value = true
   try {
-    const result = await analysisApi.confirmImport({
-      records: validRecords,
-      temp_file: previewData.value.temp_file,
-      community_name: previewData.value.community_name
-    })
+    const result = await analysisApi.confirmImport({ batch_id: previewData.value.batch_id })
     if (result.success) {
       importResult.value = result.results || result.data || { success: validRecords.length, failed: 0, meters_created: 0, communities_created: 0, errors: [] }
       importStep.value = 2
@@ -728,11 +872,17 @@ const handleImportComplete = () => {
   importDialogVisible.value = false
   loadCommunities()
   loadData()
+  loadMeterOptions()
 }
 
-onMounted(() => {
-  loadCommunities()
-  loadData()
+onMounted(async () => {
+  await loadCommunities()
+  const requestedCommunity = Number(route.query.community_id)
+  if (communities.value.some(item => item.id === requestedCommunity)) {
+    selectedCommunity.value = requestedCommunity
+  }
+  await Promise.all([loadData(), loadMeterOptions()])
+  if (route.query.open_import === 'power') showImportDialog()
 })
 </script>
 

@@ -296,7 +296,9 @@ class CostAnalysisService:
             # 获取收入数据
             income_query = db.session.query(
                 IncomeRecord.income_type,
-                func.sum(IncomeRecord.amount).label('total_amount')
+                func.sum(
+                    func.coalesce(IncomeRecord.received_amount, IncomeRecord.amount)
+                ).label('total_amount')
             )
 
             if community_id:

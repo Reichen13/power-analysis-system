@@ -122,6 +122,14 @@ if __name__ == '__main__':
         print("\n示例: python clear_test_data.py --type all --confirm")
         sys.exit(1)
 
+    if (
+        os.environ.get('LEGACY_DESTRUCTIVE_BACKUP_CONFIRMED')
+        != 'I_HAVE_A_VERIFIED_BACKUP'
+    ):
+        print("拒绝执行：请只在已验证备份的测试副本上运行旧清理脚本。")
+        print("确认目标副本后，显式设置 LEGACY_DESTRUCTIVE_BACKUP_CONFIRMED=I_HAVE_A_VERIFIED_BACKUP。")
+        sys.exit(2)
+
     if args.type == 'all':
         success = clear_all_data()
     else:

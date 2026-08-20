@@ -306,6 +306,11 @@ class MigrationVerifier:
 
 def main():
     """主函数"""
+    print("已停用旧迁移验证脚本，未连接或读取任何数据库。")
+    print("原因：旧脚本只抽样旧四表、会输出业务样本，并要求在命令行传入数据库密码。")
+    print("请按 docs/DEPLOYMENT_V2.md 使用脱敏计数、哈希、完整性和恢复演练验收。")
+    return 2
+
     parser = argparse.ArgumentParser(description='数据库迁移验证工具')
     parser.add_argument('--sqlite-db', default='../data/power_analysis.db',
                         help='SQLite 数据库文件路径')
@@ -351,4 +356,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

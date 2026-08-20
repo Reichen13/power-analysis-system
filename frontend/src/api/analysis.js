@@ -3,7 +3,8 @@ import request from '@/utils/request'
 const analysisApi = {
   downloadTemplate: () => request.get('/analysis/import/template', { responseType: 'blob' }),
   previewImport: (formData) => request.post('/analysis/import/preview', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' }
+    headers: { 'Content-Type': 'multipart/form-data' },
+    validateStatus: (status) => status >= 200 && status < 500
   }),
   confirmImport: (data) => request.post('/analysis/import/confirm', data),
   analyzeMeter: (id, params) => request.get(`/analysis/meter/${id}`, { params }),

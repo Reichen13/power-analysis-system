@@ -2,10 +2,10 @@
 报表导出API路由
 """
 
-from flask import Blueprint, request, jsonify, send_file
+from flask import Blueprint, request, jsonify
 from app.services.report_service import ReportService
-import io
 import traceback
+from app.utils.downloads import send_xlsx
 
 bp = Blueprint('report', __name__, url_prefix='/api/report')
 
@@ -65,11 +65,10 @@ def export_excel():
         from datetime import datetime
         filename = f"电耗分析报表_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
 
-        return send_file(
-            io.BytesIO(excel_content),
-            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            as_attachment=True,
-            download_name=filename
+        return send_xlsx(
+            excel_content,
+            ascii_name=f"power-analysis-report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+            display_name=filename,
         )
 
     except Exception as e:

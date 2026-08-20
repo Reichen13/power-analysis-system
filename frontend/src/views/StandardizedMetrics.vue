@@ -217,6 +217,7 @@ import { Search, RefreshRight, Download } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
 import analysisApi from '../api/analysis'
 import communityApi from '../api/community'
+import { downloadXlsx } from '@/utils/download'
 
 // 数据
 const loading = ref(false)
@@ -404,16 +405,7 @@ const exportData = async () => {
     }
 
     const blob = await analysisApi.exportStandardizedMetrics(params)
-
-    // 创建下载链接
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `标准化指标对比_${new Date().toLocaleDateString().replace(/\//g, '')}.xlsx`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
+    await downloadXlsx(blob, `标准化指标对比_${new Date().toLocaleDateString().replace(/\//g, '')}.xlsx`)
 
     ElMessage.success('导出成功')
   } catch (error) {

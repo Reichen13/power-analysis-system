@@ -394,6 +394,7 @@ import {
 } from '@element-plus/icons-vue'
 import analysisApi from '../api/analysis'
 import communityApi from '../api/community'
+import { downloadXlsx } from '@/utils/download'
 
 // 数据
 const loading = ref(false)
@@ -479,16 +480,7 @@ const exportData = async () => {
     }
 
     const blob = await analysisApi.exportHealthScores(params)
-
-    // 创建下载链接
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `电表健康度评分_${new Date().toLocaleDateString().replace(/\//g, '')}.xlsx`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
+    await downloadXlsx(blob, `电表健康度评分_${new Date().toLocaleDateString().replace(/\//g, '')}.xlsx`)
 
     ElMessage.success('导出成功')
   } catch (error) {

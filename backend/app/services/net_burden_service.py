@@ -12,7 +12,7 @@ class NetBurdenAnalysisService:
         """
         计算小区净负担
 
-        净负担 = 总支出（向供电公司支付） - 总收入（向用户收取）
+        净负担 = 总支出（向供电公司支付） - 实收（已实际回款）
 
         Args:
             community_id: 小区ID
@@ -64,9 +64,12 @@ class NetBurdenAnalysisService:
             income_query = income_query.filter(IncomeRecord.record_date <= end_date)
 
         # 按月统计收入
+        receivable_expression = func.coalesce(IncomeRecord.receivable_amount, IncomeRecord.amount)
+        received_expression = func.coalesce(IncomeRecord.received_amount, IncomeRecord.amount)
         monthly_income = db.session.query(
             IncomeRecord.record_date,
-            func.sum(IncomeRecord.amount).label('amount')
+            func.sum(receivable_expression).label('receivable_amount'),
+            func.sum(received_expression).label('received_amount')
         ).filter_by(community_id=community_id)
 
         if start_date:
@@ -78,14 +81,17 @@ class NetBurdenAnalysisService:
 
         # 总计
         total_expense = sum([item.amount for item in monthly_expense])
-        total_income = sum([item.amount for item in monthly_income])
-        net_burden = total_expense - total_income
+        total_receivable = sum([item.receivable_amount or 0 for item in monthly_income])
+        total_received = sum([item.received_amount or 0 for item in monthly_income])
+        total_outstanding = max(total_receivable - total_received, 0)
+        net_burden = total_expense - total_received
 
         # 按收入类型统计
         income_by_type = db.session.query(
             IncomeRecord.income_type,
             func.count(IncomeRecord.id).label('count'),
-            func.sum(IncomeRecord.amount).label('amount')
+            func.sum(receivable_expression).label('receivable_amount'),
+            func.sum(received_expression).label('received_amount')
         ).filter_by(community_id=community_id)
 
         if start_date:
@@ -99,7 +105,12 @@ class NetBurdenAnalysisService:
         for item in income_by_type:
             income_type_stats[item.income_type] = {
                 'count': item.count,
-                'amount': float(item.amount)
+                'amount': float(item.received_amount or 0),
+                'receivable_amount': float(item.receivable_amount or 0),
+                'received_amount': float(item.received_amount or 0),
+                'outstanding_amount': max(
+                    float(item.receivable_amount or 0) - float(item.received_amount or 0), 0
+                )
             }
 
         # 构建月度趋势数据
@@ -117,21 +128,27 @@ class NetBurdenAnalysisService:
             income_item = income_map.get(date_str)
 
             expense_amount = float(expense_item.amount) if expense_item else 0
-            income_amount = float(income_item.amount) if income_item else 0
-            net_amount = expense_amount - income_amount
+            receivable_amount = float(income_item.receivable_amount or 0) if income_item else 0
+            received_amount = float(income_item.received_amount or 0) if income_item else 0
+            net_amount = expense_amount - received_amount
 
             trend_data.append({
                 'date': date_str,
                 'expense': expense_amount,
-                'income': income_amount,
+                'income': received_amount,
+                'receivable': receivable_amount,
+                'received': received_amount,
+                'outstanding': max(receivable_amount - received_amount, 0),
                 'net_burden': net_amount,
-                'recovery_rate': (income_amount / expense_amount * 100) if expense_amount > 0 else 0
+                'recovery_rate': (received_amount / expense_amount * 100) if expense_amount > 0 else 0,
+                'collection_rate': (received_amount / receivable_amount * 100) if receivable_amount > 0 else 0,
             })
 
         # 计算关键指标
-        recovery_rate = (total_income / total_expense * 100) if total_expense > 0 else 0
+        recovery_rate = (total_received / total_expense * 100) if total_expense > 0 else 0
+        collection_rate = (total_received / total_receivable * 100) if total_receivable > 0 else 0
         avg_monthly_expense = total_expense / len(monthly_expense) if monthly_expense else 0
-        avg_monthly_income = total_income / len(monthly_income) if monthly_income else 0
+        avg_monthly_income = total_received / len(monthly_income) if monthly_income else 0
         avg_monthly_net_burden = net_burden / max(len(monthly_expense), len(monthly_income), 1)
 
         return {
@@ -139,9 +156,13 @@ class NetBurdenAnalysisService:
             'community_info': community.to_dict(),
             'summary': {
                 'total_expense': float(total_expense),  # 总支出
-                'total_income': float(total_income),    # 总收入
+                'total_income': float(total_received),  # 兼容字段：实收
+                'total_receivable': float(total_receivable),
+                'total_received': float(total_received),
+                'total_outstanding': float(total_outstanding),
                 'net_burden': float(net_burden),        # 净负担
                 'recovery_rate': round(recovery_rate, 2),  # 成本回收率
+                'collection_rate': round(collection_rate, 2),  # 应收回款率
                 'avg_monthly_expense': float(avg_monthly_expense),
                 'avg_monthly_income': float(avg_monthly_income),
                 'avg_monthly_net_burden': float(avg_monthly_net_burden),
@@ -180,6 +201,10 @@ class NetBurdenAnalysisService:
                     'area': community.area,
                     'total_expense': result['summary']['total_expense'],
                     'total_income': result['summary']['total_income'],
+                    'total_receivable': result['summary']['total_receivable'],
+                    'total_received': result['summary']['total_received'],
+                    'total_outstanding': result['summary']['total_outstanding'],
+                    'collection_rate': result['summary']['collection_rate'],
                     'net_burden': result['summary']['net_burden'],
                     'recovery_rate': result['summary']['recovery_rate'],
                     'expense_per_sqm': result['summary']['total_expense'] / community.area if community.area > 0 else 0,

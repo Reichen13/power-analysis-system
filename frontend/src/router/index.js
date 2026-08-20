@@ -1,10 +1,45 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { authApi } from '@/api'
 
 const routes = [
   {
+    path: '/login',
+    name: 'Login',
+    component: () => import('@/views/Login.vue')
+  },
+  {
     path: '/',
     name: 'Home',
-    component: () => import('@/views/Home.vue')
+    component: () => import('@/views/MonthlyWorkbench.vue')
+  },
+  {
+    path: '/imports',
+    name: 'ImportCenter',
+    component: () => import('@/views/ImportCenter.vue'),
+    meta: { roles: ['admin', 'energy_admin', 'operator'] }
+  },
+  {
+    path: '/portfolio-dashboard',
+    name: 'PortfolioDashboard',
+    component: () => import('@/views/OperationsDashboard.vue'),
+    meta: { roles: ['admin', 'energy_admin', 'operator', 'viewer'] }
+  },
+  {
+    path: '/pilot-analysis',
+    name: 'PilotAnalysis',
+    component: () => import('@/views/PilotAnalysis.vue')
+  },
+  {
+    path: '/field-knowledge',
+    name: 'FieldKnowledge',
+    component: () => import('@/views/FieldKnowledge.vue'),
+    meta: { roles: ['admin', 'energy_admin', 'operator', 'project_manager'] }
+  },
+  {
+    path: '/recovery-ledger',
+    name: 'RecoveryLedger',
+    component: () => import('@/views/RecoveryLedger.vue'),
+    meta: { roles: ['admin', 'energy_admin', 'operator'] }
   },
   {
     path: '/community',
@@ -47,6 +82,11 @@ const routes = [
     component: () => import('@/views/AnomalyDashboard.vue')
   },
   {
+    path: '/anomaly-events',
+    name: 'AnomalyEvents',
+    component: () => import('@/views/AnomalyEvents.vue')
+  },
+  {
     path: '/health-score',
     name: 'HealthScore',
     component: () => import('@/views/HealthScore.vue')
@@ -80,12 +120,39 @@ const routes = [
     path: '/data-management',
     name: 'DataManagement',
     component: () => import('@/views/DataManagement.vue')
+  },
+  {
+    path: '/admin',
+    name: 'Admin',
+    component: () => import('@/views/Admin.vue'),
+    meta: { requiresAdmin: true }
   }
 ]
 
 const router = createRouter({
   history: createWebHistory(),
   routes
+})
+
+router.beforeEach(async (to) => {
+  if (to.path === '/login') return true
+  try {
+    const result = await authApi.me()
+    if (!result.data?.auth_required) return to.meta.requiresAdmin ? '/' : true
+    if (result.data?.authenticated) {
+      sessionStorage.setItem('current_user', JSON.stringify(result.data.user))
+      if (to.meta.requiresAdmin && result.data.user?.role !== 'admin') return '/'
+      if (to.meta.roles && !to.meta.roles.includes(result.data.user?.role)) return '/'
+      if (result.data.user?.role === 'project_manager') {
+        const allowed = new Set(['/', '/pilot-analysis', '/field-knowledge', '/anomaly-events'])
+        if (!allowed.has(to.path)) return '/pilot-analysis'
+      }
+      return true
+    }
+  } catch (error) {
+    if (error.response?.status !== 401) throw error
+  }
+  return { path: '/login', query: { redirect: to.fullPath } }
 })
 
 export default router

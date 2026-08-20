@@ -371,6 +371,10 @@ class DatabaseMigrator:
 
     def run_migration(self):
         """执行完整的迁移流程"""
+        raise RuntimeError(
+            "该旧迁移器已停用：它会删除目标表且不能保留完整 v2 主外键与审计数据。"
+            "请使用 backend/migrations/20260819_v2_foundation.py，并先在数据库副本演练。"
+        )
         try:
             # 1. 连接数据库
             self.connect_databases()
@@ -394,6 +398,11 @@ class DatabaseMigrator:
 
 def main():
     """主函数"""
+    print("已停用旧 PostgreSQL 迁移脚本，未连接或修改任何数据库。")
+    print("原因：旧流程会 DROP 目标表、遗漏 v2 审计表，并可能破坏主外键映射。")
+    print("请改用 backend/migrations/20260819_v2_foundation.py；跨库迁移需另行制定可回滚方案。")
+    return 2
+
     parser = argparse.ArgumentParser(description='SQLite to PostgreSQL 数据迁移工具')
     parser.add_argument('--sqlite-db', default='../data/power_analysis.db',
                         help='SQLite 数据库文件路径（默认: ../data/power_analysis.db）')
@@ -449,4 +458,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

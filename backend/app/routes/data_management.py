@@ -6,6 +6,21 @@ from sqlalchemy import func
 bp = Blueprint('data_management', __name__, url_prefix='/api/data-management')
 
 
+@bp.before_request
+def retire_legacy_delete_endpoints():
+    """Fail closed until a version-aware, fully backed-up deletion workflow exists."""
+    if request.method == 'DELETE':
+        return jsonify({
+            'success': False,
+            'message': (
+                '旧版清理入口已停用：该入口不覆盖供电组合、逻辑线路、设备、'
+                '用户抄表回款、版本修订及异常证据，真实试点阶段禁止使用'
+            ),
+            'next_step': '如确需清理，请先完成数据库备份并使用经验证的全域迁移/清理方案',
+        }), 410
+    return None
+
+
 @bp.route('/stats', methods=['GET'])
 def get_all_stats():
     """获取所有小区的数据统计"""

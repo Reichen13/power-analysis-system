@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from datetime import timedelta
 
 # 项目根目录
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -14,11 +15,36 @@ EXPORT_DIR.mkdir(parents=True, exist_ok=True)
 class Config:
     """应用配置"""
     SECRET_KEY = os.environ.get('SECRET_KEY') or 'dev-secret-key-change-in-production'
+    APP_ENV = os.environ.get('APP_ENV', 'development').lower()
+    APP_HOST = os.environ.get('APP_HOST', '127.0.0.1').strip()
+    AUTH_REQUIRED = os.environ.get('AUTH_REQUIRED', 'false').lower() == 'true'
+    ALLOW_DESTRUCTIVE_OPERATIONS = os.environ.get(
+        'ALLOW_DESTRUCTIVE_OPERATIONS', 'false'
+    ).lower() == 'true'
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = 'Lax'
+    SESSION_COOKIE_SECURE = os.environ.get('SESSION_COOKIE_SECURE', 'false').lower() == 'true'
+    PERMANENT_SESSION_LIFETIME = timedelta(hours=8)
+    RETURN_ERROR_DETAILS = os.environ.get('RETURN_ERROR_DETAILS', 'false').lower() == 'true'
+    PUBLIC_DEMO_MODE = os.environ.get('PUBLIC_DEMO_MODE', 'false').lower() == 'true'
+    CORS_ORIGINS = [
+        origin.strip() for origin in os.environ.get(
+            'CORS_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173'
+        ).split(',') if origin.strip()
+    ]
+    AUTO_CREATE_SCHEMA = os.environ.get(
+        'AUTO_CREATE_SCHEMA', 'true' if APP_ENV != 'production' else 'false'
+    ).lower() == 'true'
 
     # 数据库配置（支持SQLite和PostgreSQL）
     DB_TYPE = os.environ.get('DB_TYPE', 'sqlite')  # sqlite 或 postgresql
+    DATABASE_URL = os.environ.get('DATABASE_URL', '').strip()
 
-    if DB_TYPE == 'postgresql':
+    if DATABASE_URL:
+        SQLALCHEMY_DATABASE_URI = DATABASE_URL
+        SQLALCHEMY_POOL_SIZE = 5
+        SQLALCHEMY_MAX_OVERFLOW = 10
+    elif DB_TYPE == 'postgresql':
         # PostgreSQL配置
         DB_USER = os.environ.get('DB_USER', 'postgres')
         DB_PASSWORD = os.environ.get('DB_PASSWORD', 'password')
@@ -48,7 +74,7 @@ class Config:
     MAX_CONTENT_LENGTH = 16 * 1024 * 1024  # 16MB
     UPLOAD_FOLDER = str(UPLOAD_DIR)
     EXPORT_DIR = str(EXPORT_DIR)  # 导出文件目录
-    ALLOWED_EXTENSIONS = {'xlsx', 'xls'}
+    ALLOWED_EXTENSIONS = {'xlsx', 'xls', 'csv'}
 
     # 异常检测配置
     ANOMALY_THRESHOLD = 2.0  # 默认标准差倍数

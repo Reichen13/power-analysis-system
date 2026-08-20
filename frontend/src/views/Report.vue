@@ -119,7 +119,7 @@
                 </el-col>
                 <el-col :span="8">
                   <div class="summary-item">
-                    <span class="label">总收入</span>
+                    <span class="label">代收实收</span>
                     <span class="value success">{{ formatMoney(reportData.sections.cost_analysis.total_income) }}</span>
                   </div>
                 </el-col>
@@ -242,6 +242,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { communityApi, reportApi, analysisApi } from '@/api'
 import { Refresh, Download, Calendar } from '@element-plus/icons-vue'
+import { downloadXlsx } from '@/utils/download'
 
 // 数据
 const loading = ref(false)
@@ -317,16 +318,7 @@ const exportExcel = async () => {
       params.end_date = formatDate(filters.dateRange[1])
     }
     const response = await reportApi.exportExcel(params)
-
-    // 创建下载链接
-    const url = window.URL.createObjectURL(new Blob([response]))
-    const link = document.createElement('a')
-    link.href = url
-    link.setAttribute('download', `电耗分析报表_${new Date().toISOString().slice(0, 10)}.xlsx`)
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
+    await downloadXlsx(response, `电耗分析报表_${new Date().toISOString().slice(0, 10)}.xlsx`)
 
     ElMessage.success('导出成功')
   } catch (error) {
@@ -354,16 +346,7 @@ const exportMonthlyFeeSummary = async () => {
     const response = await analysisApi.exportMonthlyReport(params)
 
     const communityName = communities.value.find(c => c.id === filters.community_id)?.name || '小区'
-    
-    // 创建下载链接
-    const url = window.URL.createObjectURL(new Blob([response]))
-    const link = document.createElement('a')
-    link.href = url
-    link.setAttribute('download', `${communityName}_月度电费汇总_${new Date().toISOString().slice(0, 10)}.xlsx`)
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
+    await downloadXlsx(response, `${communityName}_月度电费汇总_${new Date().toISOString().slice(0, 10)}.xlsx`)
 
     ElMessage.success('月度汇总表导出成功')
   } catch (error) {

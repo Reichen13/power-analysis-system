@@ -1,6 +1,6 @@
 import request from '@/utils/request'
 
-// 收入管理
+// 代收代付管理
 export const incomeApi = {
   list: (params) => request.get('/income/', { params }),
   get: (id) => request.get(`/income/${id}`),

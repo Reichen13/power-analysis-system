@@ -1,11 +1,55 @@
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, current_app, g
+import json
 from app import db
 from app.models import IncomeRecord, Community, Meter, PowerRecord
 from app.utils.pagination import get_pagination_params, paginate_query
 from datetime import datetime
 from sqlalchemy import func
+from app.services.recovery_import_workflow import RecoveryImportWorkflow
+from app.services.data_revision_service import DataRevisionService
+from app.utils.downloads import send_xlsx
 
 bp = Blueprint('income', __name__)
+
+
+def _month_date(value):
+    parsed = datetime.strptime(str(value)[:10], '%Y-%m-%d').date()
+    return parsed.replace(day=1)
+
+
+def _recovery_amounts(data, current=None):
+    fallback = current.amount if current is not None else 0
+    if 'receivable_amount' in data:
+        receivable_value = data.get('receivable_amount')
+    elif 'amount' in data:
+        receivable_value = data.get('amount')
+    else:
+        receivable_value = (
+            current.receivable_amount
+            if current is not None and current.receivable_amount is not None else fallback
+        )
+    if 'received_amount' in data:
+        received_value = data.get('received_amount')
+    elif 'amount' in data:
+        received_value = data.get('amount')
+    else:
+        received_value = (
+            current.received_amount
+            if current is not None and current.received_amount is not None else fallback
+        )
+    receivable = float(receivable_value or 0)
+    received = float(received_value or 0)
+    if receivable < 0 or received < 0:
+        raise ValueError('应收金额和实收金额不能为负数')
+    if receivable == 0 and received == 0:
+        status = '无需收款'
+    elif received <= 0:
+        status = '未收'
+    elif received < receivable:
+        status = '部分回款'
+    else:
+        status = '已收'
+    return receivable, received, status
 
 
 @bp.route('/', methods=['GET'])
@@ -61,7 +105,7 @@ def create_income():
     data = request.get_json()
 
     # 验证必需字段
-    required_fields = ['community_id', 'record_date', 'income_type', 'amount']
+    required_fields = ['community_id', 'record_date', 'income_type']
     for field in required_fields:
         if field not in data:
             return jsonify({'success': False, 'message': f'缺少必需字段: {field}'}), 400
@@ -76,20 +120,32 @@ def create_income():
         meter = Meter.query.get(data['meter_id'])
         if not meter:
             return jsonify({'success': False, 'message': '电表不存在'}), 400
+        if meter.community_id != data['community_id']:
+            return jsonify({'success': False, 'message': '关联电表不属于所选小区'}), 400
 
     try:
         # 解析日期
-        record_date = datetime.strptime(data['record_date'], '%Y-%m-%d').date()
+        record_date = _month_date(data['record_date'])
+        receivable, received, recovery_status = _recovery_amounts(data)
+        received_date = (
+            datetime.strptime(data['received_date'], '%Y-%m-%d').date()
+            if data.get('received_date') else None
+        )
 
         income = IncomeRecord(
             community_id=data['community_id'],
             record_date=record_date,
             income_type=data['income_type'],
-            amount=float(data['amount']),
+            amount=received,
+            receivable_amount=receivable,
+            received_amount=received,
+            recovery_status=recovery_status,
+            received_date=received_date,
             meter_id=data.get('meter_id'),
             consumption=float(data.get('consumption', 0) or 0),
             unit_price=float(data.get('unit_price', 0) or 0),
             customer_name=data.get('customer_name', ''),
+            external_reference=data.get('external_reference') or None,
             description=data.get('description', '')
         )
 
@@ -102,49 +158,43 @@ def create_income():
             'data': income.to_dict()
         }), 201
 
-    except Exception as e:
+    except ValueError as e:
         db.session.rollback()
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': str(e)}), 400
+    except Exception:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': '创建失败，请检查数据'}), 500
 
 
 @bp.route('/<int:income_id>', methods=['PUT'])
 def update_income(income_id):
-    """更新收入记录"""
+    """更正代收代付记录，并保留不可变的前后值。"""
     income = IncomeRecord.query.get(income_id)
     if not income:
         return jsonify({'success': False, 'message': '记录不存在'}), 404
 
-    data = request.get_json()
-
-    try:
-        if 'record_date' in data:
-            income.record_date = datetime.strptime(data['record_date'], '%Y-%m-%d').date()
-        if 'income_type' in data:
-            income.income_type = data['income_type']
-        if 'amount' in data:
-            income.amount = float(data['amount'])
-        if 'meter_id' in data:
-            income.meter_id = data['meter_id']
-        if 'consumption' in data:
-            income.consumption = float(data['consumption'] or 0)
-        if 'unit_price' in data:
-            income.unit_price = float(data['unit_price'] or 0)
-        if 'customer_name' in data:
-            income.customer_name = data['customer_name']
-        if 'description' in data:
-            income.description = data['description']
-
-        db.session.commit()
-
-        return jsonify({
-            'success': True,
-            'message': '更新成功',
-            'data': income.to_dict()
-        })
-
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({'success': False, 'message': str(e)}), 500
+    data = request.get_json(silent=True) or {}
+    if 'community_id' in data:
+        try:
+            requested_community_id = int(data['community_id'])
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'message': '小区ID无效'}), 400
+        if requested_community_id != income.community_id:
+            return jsonify({'success': False, 'message': '不能通过更正改变所属小区，请新建正确记录'}), 400
+    changes = {
+        key: data[key]
+        for key in DataRevisionService.INCOME_FIELDS
+        if key in data
+    }
+    current_user = getattr(g, 'current_user', None)
+    actor = current_user.username if current_user else data.get('correction_actor')
+    result, status_code = DataRevisionService.correct_income_record(
+        income_id,
+        changes,
+        actor,
+        data.get('correction_reason'),
+    )
+    return jsonify(result), status_code
 
 
 @bp.route('/<int:income_id>', methods=['DELETE'])
@@ -213,8 +263,14 @@ def get_income_summary():
 
     incomes = query.all()
 
-    # 总收入
-    total_income = sum(income.amount for income in incomes)
+    total_receivable = sum(
+        income.receivable_amount if income.receivable_amount is not None else income.amount
+        for income in incomes
+    )
+    total_received = sum(
+        income.received_amount if income.received_amount is not None else income.amount
+        for income in incomes
+    )
 
     # 按类型统计
     type_summary = {}
@@ -223,11 +279,19 @@ def get_income_summary():
             type_summary[income.income_type] = {
                 'count': 0,
                 'amount': 0,
+                'receivable_amount': 0,
+                'received_amount': 0,
+                'outstanding_amount': 0,
                 'consumption': 0
             }
 
         type_summary[income.income_type]['count'] += 1
-        type_summary[income.income_type]['amount'] += income.amount
+        receivable = income.receivable_amount if income.receivable_amount is not None else income.amount
+        received = income.received_amount if income.received_amount is not None else income.amount
+        type_summary[income.income_type]['amount'] += received
+        type_summary[income.income_type]['receivable_amount'] += receivable
+        type_summary[income.income_type]['received_amount'] += received
+        type_summary[income.income_type]['outstanding_amount'] += max(receivable - received, 0)
         if income.consumption:
             type_summary[income.income_type]['consumption'] += income.consumption
 
@@ -236,18 +300,33 @@ def get_income_summary():
     for income in incomes:
         month_key = income.record_date.strftime('%Y-%m')
         if month_key not in monthly_trend:
-            monthly_trend[month_key] = 0
-        monthly_trend[month_key] += income.amount
+            monthly_trend[month_key] = {'receivable': 0, 'received': 0}
+        monthly_trend[month_key]['receivable'] += (
+            income.receivable_amount if income.receivable_amount is not None else income.amount
+        )
+        monthly_trend[month_key]['received'] += (
+            income.received_amount if income.received_amount is not None else income.amount
+        )
 
     monthly_data = [
-        {'month': month, 'amount': amount}
-        for month, amount in sorted(monthly_trend.items())
+        {
+            'month': month,
+            'amount': values['received'],
+            'receivable_amount': values['receivable'],
+            'received_amount': values['received'],
+            'outstanding_amount': max(values['receivable'] - values['received'], 0),
+        }
+        for month, values in sorted(monthly_trend.items())
     ]
 
     return jsonify({
         'success': True,
         'data': {
-            'total_income': total_income,
+            'total_income': total_received,
+            'total_receivable': total_receivable,
+            'total_received': total_received,
+            'total_outstanding': max(total_receivable - total_received, 0),
+            'collection_rate': round(total_received / total_receivable * 100, 2) if total_receivable else 0,
             'total_count': len(incomes),
             'type_summary': type_summary,
             'monthly_trend': monthly_data
@@ -343,8 +422,11 @@ def get_net_burden():
     total_consumption = float(power_result.total_consumption or 0)
 
     # 获取电费收入（向租户/用户收取）
+    receivable_expression = func.coalesce(IncomeRecord.receivable_amount, IncomeRecord.amount)
+    received_expression = func.coalesce(IncomeRecord.received_amount, IncomeRecord.amount)
     income_query = db.session.query(
-        func.sum(IncomeRecord.amount).label('total_income'),
+        func.sum(receivable_expression).label('total_receivable'),
+        func.sum(received_expression).label('total_income'),
         func.sum(IncomeRecord.consumption).label('total_income_consumption')
     ).filter(IncomeRecord.community_id == community_id)
 
@@ -354,6 +436,7 @@ def get_net_burden():
         income_query = income_query.filter(IncomeRecord.record_date <= end_date)
 
     income_result = income_query.first()
+    total_receivable = float(income_result.total_receivable or 0)
     total_income = float(income_result.total_income or 0)
     total_income_consumption = float(income_result.total_income_consumption or 0)
 
@@ -364,7 +447,8 @@ def get_net_burden():
     # 按收入类型统计
     income_by_type = db.session.query(
         IncomeRecord.income_type,
-        func.sum(IncomeRecord.amount).label('amount'),
+        func.sum(receivable_expression).label('receivable_amount'),
+        func.sum(received_expression).label('amount'),
         func.count().label('count')
     ).filter(IncomeRecord.community_id == community_id)
 
@@ -379,6 +463,9 @@ def get_net_burden():
         {
             'type': item.income_type,
             'amount': float(item.amount),
+            'receivable_amount': float(item.receivable_amount or 0),
+            'received_amount': float(item.amount or 0),
+            'outstanding_amount': max(float(item.receivable_amount or 0) - float(item.amount or 0), 0),
             'count': item.count
         }
         for item in income_by_type
@@ -427,7 +514,8 @@ def get_net_burden():
     # 获取月度收入数据
     monthly_income = db.session.query(
         func.strftime('%Y-%m', IncomeRecord.record_date).label('month'),
-        func.sum(IncomeRecord.amount).label('income')
+        func.sum(receivable_expression).label('receivable'),
+        func.sum(received_expression).label('income')
     ).filter(IncomeRecord.community_id == community_id)
 
     if start_date:
@@ -440,6 +528,7 @@ def get_net_burden():
     # 合并月度数据
     monthly_cost_dict = {item.month: float(item.cost) for item in monthly_cost}
     monthly_income_dict = {item.month: float(item.income) for item in monthly_income}
+    monthly_receivable_dict = {item.month: float(item.receivable) for item in monthly_income}
 
     all_months = sorted(set(list(monthly_cost_dict.keys()) + list(monthly_income_dict.keys())))
 
@@ -448,6 +537,11 @@ def get_net_burden():
             'month': month,
             'cost': monthly_cost_dict.get(month, 0),
             'income': monthly_income_dict.get(month, 0),
+            'receivable': monthly_receivable_dict.get(month, 0),
+            'received': monthly_income_dict.get(month, 0),
+            'outstanding': max(
+                monthly_receivable_dict.get(month, 0) - monthly_income_dict.get(month, 0), 0
+            ),
             'net_burden': monthly_cost_dict.get(month, 0) - monthly_income_dict.get(month, 0)
         }
         for month in all_months
@@ -460,6 +554,10 @@ def get_net_burden():
             'summary': {
                 'total_cost': round(total_cost, 2),
                 'total_income': round(total_income, 2),
+                'total_receivable': round(total_receivable, 2),
+                'total_received': round(total_income, 2),
+                'total_outstanding': round(max(total_receivable - total_income, 0), 2),
+                'collection_rate': round(total_income / total_receivable * 100, 2) if total_receivable else 0,
                 'net_burden': round(net_burden, 2),
                 'recovery_rate': round(recovery_rate, 2)
             },
@@ -501,8 +599,11 @@ def get_all_communities_net_burden():
         total_consumption = float(power_result.total_consumption or 0)
 
         # 获取电费收入（向租户/用户收取）
+        receivable_expression = func.coalesce(IncomeRecord.receivable_amount, IncomeRecord.amount)
+        received_expression = func.coalesce(IncomeRecord.received_amount, IncomeRecord.amount)
         income_query = db.session.query(
-            func.sum(IncomeRecord.amount).label('total_income'),
+            func.sum(receivable_expression).label('total_receivable'),
+            func.sum(received_expression).label('total_income'),
             func.sum(IncomeRecord.consumption).label('total_income_consumption')
         ).filter(IncomeRecord.community_id == community.id)
 
@@ -512,6 +613,7 @@ def get_all_communities_net_burden():
             income_query = income_query.filter(IncomeRecord.record_date <= end_date)
 
         income_result = income_query.first()
+        total_receivable = float(income_result.total_receivable or 0)
         total_income = float(income_result.total_income or 0)
 
         # 计算净负担
@@ -529,6 +631,10 @@ def get_all_communities_net_burden():
             'area': float(community.area or 0),
             'total_cost': round(total_cost, 2),
             'total_income': round(total_income, 2),
+            'total_receivable': round(total_receivable, 2),
+            'total_received': round(total_income, 2),
+            'total_outstanding': round(max(total_receivable - total_income, 0), 2),
+            'collection_rate': round(total_income / total_receivable * 100, 2) if total_receivable else 0,
             'net_burden': round(net_burden, 2),
             'recovery_rate': round(recovery_rate, 2),
             'net_burden_per_sqm': round(net_burden_per_sqm, 2)
@@ -548,331 +654,47 @@ def get_all_communities_net_burden():
 
 @bp.route('/excel/template', methods=['GET'])
 def download_excel_template():
-    """下载Excel导入模板"""
-    import pandas as pd
-    from io import BytesIO
-    from flask import send_file
-
-    # 创建示例数据
-    template_data = {
-        '小区名称': ['新翔家园', '新翔家园'],
-        '记录日期': ['2025-04-01', '2025-04-01'],
-        '收入类型': ['商铺用电', '充电桩'],
-        '客户名称': ['5号商铺（超市）', '业主充电桩'],
-        '收入金额': [3500.0, 1800.0],
-        '用电量(kWh)': [5000.0, 2500.0],
-        '单价(元/kWh)': [0.7, 0.72],
-        '说明': ['5号商铺月度电费', '充电桩月度收入']
-    }
-
-    df = pd.DataFrame(template_data)
-
-    # 创建Excel文件
-    output = BytesIO()
-    with pd.ExcelWriter(output, engine='openpyxl') as writer:
-        df.to_excel(writer, sheet_name='收入数据', index=False)
-
-        # 添加说明sheet
-        instructions = pd.DataFrame({
-            '字段名': ['小区名称', '记录日期', '收入类型', '客户名称', '收入金额', '用电量(kWh)', '单价(元/kWh)', '说明'],
-            '是否必填': ['必填', '必填', '必填', '可选', '必填', '可选', '可选', '可选'],
-            '格式说明': [
-                '必须是系统中已存在的小区名称',
-                '格式：YYYY-MM-DD，如：2025-04-01',
-                '商铺用电/充电桩/快递柜/业主特殊用电/广告位用电/其他',
-                '客户或租户名称，如：5号商铺',
-                '收入金额，单位：元，必须为数字',
-                '用电量，单位：千瓦时(kWh)，可选',
-                '电费单价，单位：元/kWh，可选',
-                '备注说明，可选'
-            ]
-        })
-        instructions.to_excel(writer, sheet_name='填写说明', index=False)
-
-    output.seek(0)
-
-    return send_file(
-        output,
-        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        as_attachment=True,
-        download_name='收入数据导入模板.xlsx'
+    """Download the receivable/received recovery template."""
+    return send_xlsx(
+        RecoveryImportWorkflow.export_template_to_bytes(),
+        ascii_name='legacy-recovery-import-template.xlsx',
+        display_name='代收代付导入模板.xlsx',
     )
-
 
 @bp.route('/excel/preview', methods=['POST'])
 def preview_excel_import():
-    """预览Excel导入数据 - 增强版支持多种格式"""
-    import pandas as pd
-    import numpy as np
-
-    if 'file' not in request.files:
+    """Stage and validate recovery facts using a server-owned batch."""
+    file = request.files.get('file')
+    if file is None:
         return jsonify({'success': False, 'message': '未上传文件'}), 400
-
-    file = request.files['file']
-
-    if file.filename == '':
+    if not file.filename:
         return jsonify({'success': False, 'message': '未选择文件'}), 400
-
-    if not file.filename.endswith(('.xlsx', '.xls')):
-        return jsonify({'success': False, 'message': '文件格式错误，仅支持Excel文件'}), 400
-
     try:
-        # 获取可选的小区名称参数（从表单获取）
-        form_community_name = request.form.get('community_name', '').strip()
-        
-        # 读取Excel文件，使用 with 确保关闭
-        with pd.ExcelFile(file) as xl:
-            sheet_names = xl.sheet_names
-            
-            # 尝试匹配Sheet名称
-            target_sheet = None
-            if '收入数据' in sheet_names:
-                target_sheet = '收入数据'
-            elif '数据' in sheet_names:
-                target_sheet = '数据'
-            elif 'Sheet1' in sheet_names:
-                target_sheet = 'Sheet1'
-            else:
-                target_sheet = sheet_names[0]  # 默认取第一个
-                
-            df = xl.parse(target_sheet)
+        mapping = json.loads(request.form.get('mapping', '{}'))
+        if not isinstance(mapping, dict):
+            raise ValueError
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return jsonify({'success': False, 'message': '字段映射格式无效'}), 400
 
-        # 别名映射
-        column_mappings = {
-            'community_name': ['小区名称', '项目名称', '小区', '供电单位'],
-            'record_date': ['记录日期', '应收年月', '费用所属月份', '日期', '月份', '抄表日期'],
-            'income_type': ['收入类型', '类型'],
-            'amount': ['收入金额', '应收金额', '金额', '费用', '电费金额'],
-            'customer_name': ['客户名称', '用电地址', '姓名', '租户', '用户名称'],
-            'consumption': ['用电量(kWh)', '电量', '用电量', '本月用电'],
-            'unit_price': ['单价(元/kWh)', '单价', '电费单价']
-        }
-
-        # 执行自动映射
-        found_mappings = {}
-        for internal_name, aliases in column_mappings.items():
-            for alias in aliases:
-                if alias in df.columns:
-                    found_mappings[internal_name] = alias
-                    break
-        
-        # 检查核心列是否缺失
-        essential_cols = ['record_date', 'amount']
-        missing_essential = [col for col in essential_cols if col not in found_mappings]
-        
-        if missing_essential:
-            mapping_hint = {
-                'record_date': '日期(如:应收年月)',
-                'amount': '金额(如:应收金额)'
-            }
-            hint_str = ", ".join([mapping_hint[c] for c in missing_essential])
-            return jsonify({
-                'success': False,
-                'message': f'Excel格式识别失败，缺少必需列: {hint_str}。建议使用标准模板。'
-            }), 400
-
-        # 获取所有小区名称映射
-        communities = {c.name: c.id for c in Community.query.all()}
-        valid_types = ['商铺用电', '充电桩', '快递柜', '业主特殊用电', '广告位用电', '其他']
-
-        validation_results = []
-        valid_count = 0
-        invalid_count = 0
-
-        # 遍历数据
-        for idx, row in df.iterrows():
-            errors = []
-            row_num = idx + 2
-
-            # 1. 提取小区名称
-            raw_comm_name = row.get(found_mappings.get('community_name'), '')
-            if pd.isna(raw_comm_name) or str(raw_comm_name).strip() == '':
-                # 如果行内没有，使用表单提供的
-                community_name = form_community_name
-            else:
-                community_name = str(raw_comm_name).strip()
-            
-            if not community_name:
-                errors.append('小区名称不能为空')
-            elif community_name not in communities:
-                errors.append(f'小区 "{community_name}" 不存在')
-
-            # 2. 提取日期
-            raw_date = row.get(found_mappings.get('record_date'))
-            record_date_str = ''
-            if pd.isna(raw_date):
-                errors.append('记录日期不能为空')
-            else:
-                try:
-                    # 处理特殊格式如 "202501"
-                    if isinstance(raw_date, (int, float, np.integer)):
-                        d_str = str(int(raw_date))
-                        if len(d_str) == 6: # YYYYMM
-                            record_date = datetime.strptime(d_str, '%Y%m').date()
-                        else:
-                            record_date = pd.to_datetime(raw_date).date()
-                    else:
-                        record_date = pd.to_datetime(raw_date).date()
-                    record_date_str = record_date.strftime('%Y-%m-%d')
-                except:
-                    errors.append(f'日期格式错误: {raw_date}')
-
-            # 3. 提取收入类型
-            income_type = str(row.get(found_mappings.get('income_type'), '其他')).strip()
-            if income_type == 'nan' or income_type == '':
-                income_type = '其他'
-            if income_type not in valid_types:
-                # 如果不匹配预设，暂时归类为其他，并在描述中记录
-                orig_type = income_type
-                income_type = '其他'
-                
-            # 4. 提取金额
-            raw_amount = row.get(found_mappings.get('amount'))
-            amount = 0
-            try:
-                if pd.isna(raw_amount):
-                    errors.append('收入金额不能为空')
-                else:
-                    amount = float(raw_amount)
-                    if amount < 0:
-                        errors.append('收入金额不能为负数')
-            except:
-                errors.append(f'收入金额格式错误: {raw_amount}')
-
-            # 5. 提取其他可选字段
-            customer_name = str(row.get(found_mappings.get('customer_name'), '')).strip()
-            if customer_name == 'nan': customer_name = ''
-            
-            consumption = 0
-            raw_cons = row.get(found_mappings.get('consumption'))
-            if not pd.isna(raw_cons):
-                try: consumption = float(raw_cons)
-                except: pass
-                
-            unit_price = 0
-            raw_price = row.get(found_mappings.get('unit_price'))
-            if not pd.isna(raw_price):
-                try: unit_price = float(raw_price)
-                except: pass
-
-            result = {
-                'row_num': row_num,
-                'community_name': community_name,
-                'record_date': record_date_str,
-                'income_type': income_type,
-                'customer_name': customer_name,
-                'amount': amount,
-                'consumption': consumption,
-                'unit_price': unit_price,
-                'description': f"从Excel导入 (原类型:{row.get(found_mappings.get('income_type'), '')})" if income_type == '其他' and found_mappings.get('income_type') in row else '从Excel导入',
-                'valid': len(errors) == 0,
-                'errors': errors
-            }
-
-            validation_results.append(result)
-            if len(errors) == 0:
-                valid_count += 1
-            else:
-                invalid_count += 1
-
-        return jsonify({
-            'success': True,
-            'data': {
-                'total': len(df),
-                'valid': valid_count,
-                'invalid': invalid_count,
-                'communities': communities,
-                'records': validation_results,
-                'sheet_used': target_sheet,
-                'column_mapping': found_mappings
-            }
-        })
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({'success': False, 'message': f'文件解析失败: {str(e)}'}), 500
-
+    payload, status_code = RecoveryImportWorkflow.preview(
+        file,
+        request.form.get('community_name'),
+        current_app.config['UPLOAD_FOLDER'],
+        mapping=mapping or None,
+        sheet_name=request.form.get('sheet_name') or None,
+    )
+    return jsonify(payload), status_code
 
 @bp.route('/excel/import', methods=['POST'])
 def import_excel_data():
-    """确认导入Excel数据"""
-    data = request.get_json()
-    records = data.get('records', [])
+    """Confirm a reviewed recovery batch by UUID only."""
+    data = request.get_json(silent=True) or {}
+    payload, status_code = RecoveryImportWorkflow.confirm(data.get('batch_id'))
+    return jsonify(payload), status_code
 
-    if not records:
-        return jsonify({'success': False, 'message': '没有要导入的数据'}), 400
 
-    # 获取小区映射
-    communities = {c.name: c.id for c in Community.query.all()}
-
-    results = {
-        'success': 0,
-        'failed': 0,
-        'skipped': 0,
-        'errors': []
-    }
-
-    try:
-        for record in records:
-            # 只导入验证通过的记录
-            if not record.get('valid', False):
-                results['failed'] += 1
-                results['errors'].append(f"第{record['row_num']}行: 验证未通过")
-                continue
-
-            try:
-                community_id = communities.get(record['community_name'])
-                if not community_id:
-                    results['failed'] += 1
-                    results['errors'].append(f"第{record['row_num']}行: 小区不存在")
-                    continue
-
-                record_date = datetime.strptime(record['record_date'], '%Y-%m-%d').date()
-
-                # 检查是否重复
-                existing = IncomeRecord.query.filter_by(
-                    community_id=community_id,
-                    record_date=record_date,
-                    customer_name=record['customer_name'],
-                    income_type=record['income_type']
-                ).first()
-
-                if existing:
-                    results['skipped'] += 1
-                    continue
-
-                income = IncomeRecord(
-                    community_id=community_id,
-                    record_date=record_date,
-                    income_type=record['income_type'],
-                    amount=float(record['amount']),
-                    consumption=float(record.get('consumption', 0) or 0),
-                    unit_price=float(record.get('unit_price', 0) or 0),
-                    customer_name=record.get('customer_name', ''),
-                    description=record.get('description', '')
-                )
-
-                db.session.add(income)
-                results['success'] += 1
-
-            except Exception as e:
-                results['failed'] += 1
-                results['errors'].append(f"第{record['row_num']}行: {str(e)}")
-
-        db.session.commit()
-
-        msg = f'导入完成: 成功{results["success"]}条'
-        if results["skipped"] > 0:
-            msg += f'，跳过重复{results["skipped"]}条'
-        if results["failed"] > 0:
-            msg += f'，失败{results["failed"]}条'
-
-        return jsonify({
-            'success': True,
-            'message': msg,
-            'results': results
-        })
-
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({'success': False, 'message': f'导入失败: {str(e)}'}), 500
+@bp.route('/excel/batches/<batch_id>', methods=['GET'])
+def get_recovery_import_batch(batch_id):
+    """Return recovery batch status without exposing raw uploaded values."""
+    payload, status_code = RecoveryImportWorkflow.batch_status(batch_id)
+    return jsonify(payload), status_code

@@ -10,11 +10,9 @@ from app import create_app, db
 from app.models import Community, Meter, PowerRecord, IncomeRecord, AnomalyTreatment
 from sqlalchemy import func
 
-app = create_app()
-
-
 def list_communities():
     """列出所有小区及其数据统计"""
+    app = create_app()
     with app.app_context():
         print("\n" + "="*80)
         print("所有小区数据统计")
@@ -57,6 +55,7 @@ def list_communities():
 
 def clear_community_data(community_id):
     """清理指定小区的所有数据（保留小区本身）"""
+    app = create_app()
     with app.app_context():
         community = Community.query.get(community_id)
         if not community:
@@ -140,6 +139,7 @@ def clear_community_data(community_id):
 
 def delete_community_completely(community_id):
     """完全删除小区及其所有数据"""
+    app = create_app()
     with app.app_context():
         community = Community.query.get(community_id)
         if not community:
@@ -166,6 +166,7 @@ def delete_community_completely(community_id):
 
 def clear_all_test_data():
     """清理所有测试数据（慎用！）"""
+    app = create_app()
     with app.app_context():
         print("\n" + "="*80)
         print("⚠️  警告：将删除所有数据库数据！")
@@ -231,6 +232,16 @@ def main():
     if len(sys.argv) > 1:
         command = sys.argv[1]
 
+        if (
+            command in {'clear', 'delete', 'clear-all'}
+            and os.environ.get('LEGACY_DESTRUCTIVE_BACKUP_CONFIRMED')
+            != 'I_HAVE_A_VERIFIED_BACKUP'
+        ):
+            print("\n拒绝执行：旧清理脚本只允许在已验证备份的受控副本上使用。")
+            print("如确属测试副本，请先验证备份，再显式设置：")
+            print("LEGACY_DESTRUCTIVE_BACKUP_CONFIRMED=I_HAVE_A_VERIFIED_BACKUP")
+            return 2
+
         if command == 'list':
             list_communities()
 
@@ -275,4 +286,4 @@ def show_help():
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main() or 0)

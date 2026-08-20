@@ -77,6 +77,12 @@ debug_*.py
 check_*.py
 test_*.py
 !backend/tests/
+!backend/tests/__init__.py
+!backend/tests/test_*.py
+!backend/tests/**/test_*.py
+
+# Vercel local project metadata and account linkage
+.vercel/
 
 # Temporary task logs and progress reports
 Task*.md

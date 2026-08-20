@@ -40,6 +40,17 @@ class Meter(db.Model):
     description = db.Column(db.String(500), comment='备注说明')
     is_active = db.Column(db.Boolean, default=True, index=True, comment='是否启用')  # 索引：筛选启用的表
 
+    # 配电拓扑：用于把供电边界表、下级分表、线路和主要设备关联起来。
+    meter_role = db.Column(
+        db.String(30), default='standalone', nullable=False, index=True,
+        comment='计量角色：boundary/submeter/standalone'
+    )
+    parent_meter_id = db.Column(
+        db.Integer, db.ForeignKey('meters.id'), index=True, comment='上级供电边界表'
+    )
+    circuit_name = db.Column(db.String(120), index=True, comment='配电回路/线路名称')
+    equipment_name = db.Column(db.String(200), comment='线路对应的主要设备')
+
     # 多维标签系统（新增字段）
     function_tags = db.Column(db.String(200), comment='功能标签（逗号分隔）：照明,电梯,水泵,消防,空调,弱电等')
     area_tag = db.Column(db.String(100), index=True, comment='区域标签：地下室,大堂,园林,楼层,商铺等')
@@ -54,6 +65,12 @@ class Meter(db.Model):
 
     # 关联关系
     records = db.relationship('PowerRecord', backref='meter', lazy='dynamic', cascade='all, delete-orphan')
+    parent_meter = db.relationship(
+        'Meter',
+        remote_side=[id],
+        foreign_keys=[parent_meter_id],
+        backref=db.backref('child_meters', lazy='dynamic'),
+    )
 
     def to_dict(self):
         return {
@@ -65,6 +82,11 @@ class Meter(db.Model):
             'location': self.location,
             'description': self.description,
             'is_active': self.is_active,
+            'meter_role': self.meter_role or 'standalone',
+            'parent_meter_id': self.parent_meter_id,
+            'parent_meter_no': self.parent_meter.meter_no if self.parent_meter else None,
+            'circuit_name': self.circuit_name,
+            'equipment_name': self.equipment_name,
             # 多维标签
             'function_tags': self.function_tags.split(',') if self.function_tags else [],
             'area_tag': self.area_tag,
@@ -89,8 +111,20 @@ class PowerRecord(db.Model):
     amount = db.Column(db.Float, nullable=False, comment='电费金额（元）')
     peak_consumption = db.Column(db.Float, comment='峰期用电量')
     valley_consumption = db.Column(db.Float, comment='谷期用电量')
+    previous_reading = db.Column(db.Float, comment='上期电表示数')
+    current_reading = db.Column(db.Float, comment='本期电表示数')
+    meter_multiplier = db.Column(db.Float, default=1.0, comment='计量倍率')
+    billing_period_start = db.Column(db.Date, comment='计费开始日期')
+    billing_period_end = db.Column(db.Date, comment='计费结束日期')
+    quality_status = db.Column(db.String(30), default='valid', index=True, comment='数据质量状态')
+    quality_notes = db.Column(db.Text, comment='数据质量说明')
+    source_row_id = db.Column(db.Integer, index=True, comment='导入审计行ID')
+    source_sheet = db.Column(db.String(120), comment='来源Sheet')
+    source_row_number = db.Column(db.Integer, comment='来源行号')
     import_batch = db.Column(db.String(100), index=True, comment='导入批次号')  # 索引：按批次查询
+    revision_no = db.Column(db.Integer, nullable=False, default=0, comment='人工更正版本号')
     created_at = db.Column(db.DateTime, default=datetime.now, comment='创建时间')
+    updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now, comment='更新时间')
 
     # 联合唯一约束和组合索引
     __table_args__ = (
@@ -109,8 +143,20 @@ class PowerRecord(db.Model):
             'amount': self.amount,
             'peak_consumption': self.peak_consumption,
             'valley_consumption': self.valley_consumption,
+            'previous_reading': self.previous_reading,
+            'current_reading': self.current_reading,
+            'meter_multiplier': self.meter_multiplier,
+            'billing_period_start': self.billing_period_start.isoformat() if self.billing_period_start else None,
+            'billing_period_end': self.billing_period_end.isoformat() if self.billing_period_end else None,
+            'quality_status': self.quality_status,
+            'quality_notes': self.quality_notes,
+            'source_row_id': self.source_row_id,
+            'source_sheet': self.source_sheet,
+            'source_row_number': self.source_row_number,
             'import_batch': self.import_batch,
-            'created_at': self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None
+            'revision_no': self.revision_no or 0,
+            'created_at': self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
+            'updated_at': self.updated_at.strftime('%Y-%m-%d %H:%M:%S') if self.updated_at else None
         }
 
 
@@ -123,10 +169,20 @@ class IncomeRecord(db.Model):
     record_date = db.Column(db.Date, nullable=False, index=True, comment='记录日期（年月）')  # 索引：按日期范围查询
     income_type = db.Column(db.String(50), nullable=False, index=True, comment='收入类型')  # 索引：按收入类型筛选
     amount = db.Column(db.Float, nullable=False, comment='收入金额（元）')
+    receivable_amount = db.Column(db.Float, comment='本期应收金额（元）')
+    received_amount = db.Column(db.Float, comment='本期实收金额（元）')
+    recovery_status = db.Column(db.String(30), index=True, comment='回款状态：未收/部分回款/已收/无需收款')
+    received_date = db.Column(db.Date, comment='实际回款日期')
     meter_id = db.Column(db.Integer, db.ForeignKey('meters.id'), index=True, comment='关联电表ID')  # 索引：按电表查询
     consumption = db.Column(db.Float, comment='用电量（kWh）')
     unit_price = db.Column(db.Float, comment='单价（元/kWh）')
     customer_name = db.Column(db.String(100), comment='客户名称')
+    external_reference = db.Column(db.String(100), index=True, comment='外部单据号/参考号')
+    source_batch_id = db.Column(db.String(36), index=True, comment='导入批次ID')
+    source_row_id = db.Column(db.Integer, index=True, comment='导入审计行ID')
+    source_sheet = db.Column(db.String(120), comment='来源Sheet')
+    source_row_number = db.Column(db.Integer, comment='来源行号')
+    revision_no = db.Column(db.Integer, nullable=False, default=0, comment='人工更正版本号')
     description = db.Column(db.String(500), comment='说明')
     created_at = db.Column(db.DateTime, default=datetime.now, comment='创建时间')
     updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now, comment='更新时间')
@@ -142,6 +198,8 @@ class IncomeRecord(db.Model):
     )
 
     def to_dict(self):
+        receivable = self.receivable_amount if self.receivable_amount is not None else self.amount
+        received = self.received_amount if self.received_amount is not None else self.amount
         return {
             'id': self.id,
             'community_id': self.community_id,
@@ -149,11 +207,22 @@ class IncomeRecord(db.Model):
             'record_date': self.record_date.strftime('%Y-%m-%d'),
             'income_type': self.income_type,
             'amount': self.amount,
+            'receivable_amount': receivable,
+            'received_amount': received,
+            'outstanding_amount': max(float(receivable or 0) - float(received or 0), 0),
+            'recovery_status': self.recovery_status or ('已收' if received >= receivable else '部分回款'),
+            'received_date': self.received_date.isoformat() if self.received_date else None,
             'meter_id': self.meter_id,
             'meter_no': self.meter.meter_no if self.meter else None,
             'consumption': self.consumption,
             'unit_price': self.unit_price,
             'customer_name': self.customer_name,
+            'external_reference': self.external_reference,
+            'source_batch_id': self.source_batch_id,
+            'source_row_id': self.source_row_id,
+            'source_sheet': self.source_sheet,
+            'source_row_number': self.source_row_number,
+            'revision_no': self.revision_no or 0,
             'description': self.description,
             'created_at': self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
             'updated_at': self.updated_at.strftime('%Y-%m-%d %H:%M:%S') if self.updated_at else None
@@ -161,3 +230,20 @@ class IncomeRecord(db.Model):
 
 # 导入异常处理工作流模型
 from app.models.anomaly_treatment import AnomalyTreatment, TreatmentTemplate
+from app.models.import_batch import ImportBatch, ImportRow
+from app.models.anomaly_event import AnomalyEvent, AnomalyEventHistory
+from app.models.auth import AuditLog, User, UserCommunityAccess
+from app.models.data_revision import DataRevision
+from app.models.pilot_domain import (
+    CustomerMeter,
+    CustomerMeterReading,
+    CustomerReceivable,
+    EquipmentChange,
+    LineEquipment,
+    LogicalLine,
+    ReceivablePayment,
+    RecoveryCustomer,
+    SupplyGroup,
+    SupplyGroupMeter,
+    SupplySwitchEvent,
+)

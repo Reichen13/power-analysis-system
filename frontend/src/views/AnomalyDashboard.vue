@@ -381,6 +381,7 @@ import { Search, RefreshRight, Warning, Odometer, Money, DataAnalysis, Download 
 import * as echarts from 'echarts'
 import analysisApi from '../api/analysis'
 import communityApi from '../api/community'
+import { downloadXlsx } from '@/utils/download'
 
 // Router
 const router = useRouter()
@@ -599,16 +600,7 @@ const exportData = async () => {
     }
 
     const blob = await analysisApi.exportAnomalyList(params)
-
-    // 创建下载链接
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `异常电表清单_${new Date().toLocaleDateString().replace(/\//g, '')}.xlsx`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
+    await downloadXlsx(blob, `异常电表清单_${new Date().toLocaleDateString().replace(/\//g, '')}.xlsx`)
 
     ElMessage.success('导出成功')
   } catch (error) {

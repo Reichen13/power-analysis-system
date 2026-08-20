@@ -3,19 +3,19 @@
     <el-card>
       <template #header>
         <div style="display: flex; justify-content: space-between; align-items: center">
-          <span>电费收入管理</span>
+          <span>电费代收代付管理</span>
           <div>
             <el-button @click="downloadTemplate">
               <el-icon><Download /></el-icon>
-              下载模板
+              下载 Excel 模板
             </el-button>
             <el-button type="warning" @click="showImportDialog">
               <el-icon><Upload /></el-icon>
-              Excel导入
+              表格导入
             </el-button>
             <el-button type="primary" @click="showAddDialog">
               <el-icon><Plus /></el-icon>
-              添加收入记录
+              添加回款记录
             </el-button>
           </div>
         </div>
@@ -73,9 +73,28 @@
             {{ row.consumption ? row.consumption.toFixed(2) : '-' }}
           </template>
         </el-table-column>
-        <el-table-column prop="amount" label="收入金额(元)" width="120" align="right">
+        <el-table-column prop="receivable_amount" label="应收(元)" width="110" align="right">
           <template #default="{ row }">
-            <el-tag type="success">{{ row.amount.toFixed(2) }}</el-tag>
+            {{ Number(row.receivable_amount || 0).toFixed(2) }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="received_amount" label="实收(元)" width="110" align="right">
+          <template #default="{ row }">
+            <el-tag type="success">{{ Number(row.received_amount || 0).toFixed(2) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="outstanding_amount" label="未收(元)" width="110" align="right">
+          <template #default="{ row }">
+            <span :style="{ color: row.outstanding_amount > 0 ? '#d97706' : '#64748b' }">
+              {{ Number(row.outstanding_amount || 0).toFixed(2) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="recovery_status" label="回款状态" width="110">
+          <template #default="{ row }">
+            <el-tag :type="row.recovery_status === '已收' ? 'success' : row.recovery_status === '未收' ? 'danger' : 'warning'">
+              {{ row.recovery_status }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="description" label="说明" show-overflow-tooltip />
@@ -111,13 +130,13 @@
             <el-statistic title="总记录数" :value="pagination.total" />
           </el-col>
           <el-col :span="6">
-            <el-statistic title="当前页总金额(元)" :value="totalAmount" :precision="2" />
+            <el-statistic title="当前页应收(元)" :value="totalReceivable" :precision="2" />
           </el-col>
           <el-col :span="6">
-            <el-statistic title="当前页总用电量(kWh)" :value="totalConsumption" :precision="2" />
+            <el-statistic title="当前页实收(元)" :value="totalReceived" :precision="2" />
           </el-col>
           <el-col :span="6">
-            <el-statistic title="平均单价(元/kWh)" :value="avgUnitPrice" :precision="2" />
+            <el-statistic title="当前页未收(元)" :value="totalOutstanding" :precision="2" />
           </el-col>
         </el-row>
       </div>
@@ -177,12 +196,35 @@
         <el-form-item label="单价(元/kWh)">
           <el-input-number v-model="formData.unit_price" :min="0" :precision="3" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="收入金额(元)" prop="amount">
-          <el-input-number v-model="formData.amount" :min="0" :precision="2" style="width: 100%" />
+        <el-form-item label="应收金额(元)" prop="receivable_amount">
+          <el-input-number v-model="formData.receivable_amount" :min="0" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="实收金额(元)" prop="received_amount">
+          <el-input-number v-model="formData.received_amount" :min="0" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="回款日期">
+          <el-date-picker v-model="formData.received_date" type="date" value-format="YYYY-MM-DD" clearable style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="单据号">
+          <el-input v-model="formData.external_reference" placeholder="可选：收款流水号或账单号" />
         </el-form-item>
         <el-form-item label="说明">
           <el-input v-model="formData.description" type="textarea" :rows="3" placeholder="请输入说明" />
         </el-form-item>
+        <template v-if="isEdit">
+          <el-alert
+            title="更正后会保留原值、新值、更正人和原因，便于复核。"
+            type="warning"
+            :closable="false"
+            style="margin-bottom: 16px"
+          />
+          <el-form-item label="更正人">
+            <el-input v-model="formData.correction_actor" placeholder="必填；启用登录后以登录账号为准" />
+          </el-form-item>
+          <el-form-item label="更正原因">
+            <el-input v-model="formData.correction_reason" type="textarea" :rows="2" placeholder="必填：如回款流水复核、金额录入修正" />
+          </el-form-item>
+        </template>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -191,7 +233,7 @@
     </el-dialog>
 
     <!-- Excel导入对话框 -->
-    <el-dialog v-model="importDialogVisible" title="Excel批量导入" width="900px">
+    <el-dialog v-model="importDialogVisible" title="代收代付表格导入" width="1000px">
       <el-steps :active="importStep" finish-status="success" style="margin-bottom: 20px">
         <el-step title="上传文件" />
         <el-step title="预览数据" />
@@ -207,8 +249,8 @@
           style="margin-bottom: 20px"
         >
           <p>1. 点击"下载模板"获取Excel导入模板</p>
-          <p>2. 按模板格式填写收入数据</p>
-          <p>3. 上传填写好的Excel文件进行导入</p>
+          <p>2. 分别填写应收金额、实收金额和回款日期</p>
+          <p>3. 也可上传自定义 Excel/CSV；系统无法识别时会要求确认字段映射</p>
         </el-alert>
 
         <el-upload
@@ -217,14 +259,14 @@
           :auto-upload="false"
           :limit="1"
           :on-change="handleFileChange"
-          accept=".xlsx,.xls"
+          accept=".xlsx,.xls,.csv"
         >
           <el-icon class="el-icon--upload"><upload-filled /></el-icon>
           <div class="el-upload__text">
             拖拽文件到此处或 <em>点击上传</em>
           </div>
           <template #tip>
-            <div class="el-upload__tip">仅支持xlsx/xls文件，单次最多上传1个文件</div>
+            <div class="el-upload__tip">支持 xlsx/xls/csv，单次最多上传1个文件</div>
           </template>
         </el-upload>
 
@@ -243,6 +285,25 @@
             </template>
           </el-form-item>
         </el-form>
+
+        <el-card v-if="mappingState.required" shadow="never" style="margin-top: 16px; border-color: #d97706">
+          <template #header><strong>确认自定义表格字段</strong></template>
+          <el-alert
+            title="请把原表列名对应到系统字段，再次点击“预览数据”。应收或实收至少映射一项。"
+            type="warning"
+            :closable="false"
+            style="margin-bottom: 14px"
+          />
+          <el-row :gutter="12">
+            <el-col v-for="field in recoveryMappingFields" :key="field.key" :span="12">
+              <el-form-item :label="field.label" :required="field.required" label-width="110px">
+                <el-select v-model="mappingState.fields[field.key]" clearable filterable placeholder="选择原表列" style="width: 100%">
+                  <el-option v-for="column in mappingState.columns" :key="column" :label="column" :value="column" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </el-card>
       </div>
 
       <!-- Step 2: 预览数据 -->
@@ -263,11 +324,21 @@
           <el-table-column prop="row_num" label="行号" width="70" align="center" />
           <el-table-column prop="community_name" label="小区" width="100" />
           <el-table-column prop="record_date" label="日期" width="110" />
-          <el-table-column prop="income_type" label="类型" width="120" />
+          <el-table-column prop="recovery_type" label="类型" width="120" />
           <el-table-column prop="customer_name" label="客户" width="120" />
-          <el-table-column prop="amount" label="金额" width="100" align="right">
+          <el-table-column prop="receivable_amount" label="应收" width="100" align="right">
             <template #default="{ row }">
-              {{ row.amount.toFixed(2) }}
+              {{ Number(row.receivable_amount || 0).toFixed(2) }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="received_amount" label="实收" width="100" align="right">
+            <template #default="{ row }">
+              {{ Number(row.received_amount || 0).toFixed(2) }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="outstanding_amount" label="未收" width="100" align="right">
+            <template #default="{ row }">
+              {{ Number(row.outstanding_amount || 0).toFixed(2) }}
             </template>
           </el-table-column>
           <el-table-column label="状态" width="80" align="center">
@@ -338,6 +409,7 @@ import { ref, onMounted, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { communityApi, meterApi, incomeApi } from '@/api'
 import { Plus, Download, Upload, UploadFilled } from '@element-plus/icons-vue'
+import { downloadXlsx } from '@/utils/download'
 
 const loading = ref(false)
 const incomes = ref([])
@@ -374,27 +446,37 @@ const formData = ref({
   meter_id: null,
   consumption: 0,
   unit_price: 0,
-  amount: 0,
-  description: ''
+  receivable_amount: 0,
+  received_amount: 0,
+  received_date: '',
+  external_reference: '',
+  description: '',
+  correction_actor: '',
+  correction_reason: ''
 })
 
 const rules = {
   community_id: [{ required: true, message: '请选择小区', trigger: 'change' }],
   record_date: [{ required: true, message: '请选择日期', trigger: 'change' }],
   income_type: [{ required: true, message: '请选择类型', trigger: 'change' }],
-  amount: [{ required: true, message: '请输入金额', trigger: 'blur' }]
+  receivable_amount: [{ required: true, message: '请输入应收金额', trigger: 'blur' }],
+  received_amount: [{ required: true, message: '请输入实收金额', trigger: 'blur' }]
 }
 
-const totalAmount = computed(() => {
-  return incomes.value.reduce((sum, item) => sum + item.amount, 0)
+const totalReceivable = computed(() => {
+  return incomes.value.reduce((sum, item) => sum + Number(item.receivable_amount || 0), 0)
+})
+
+const totalReceived = computed(() => {
+  return incomes.value.reduce((sum, item) => sum + Number(item.received_amount || 0), 0)
+})
+
+const totalOutstanding = computed(() => {
+  return incomes.value.reduce((sum, item) => sum + Number(item.outstanding_amount || 0), 0)
 })
 
 const totalConsumption = computed(() => {
   return incomes.value.reduce((sum, item) => sum + (item.consumption || 0), 0)
-})
-
-const avgUnitPrice = computed(() => {
-  return totalConsumption.value > 0 ? totalAmount.value / totalConsumption.value : 0
 })
 
 const loadCommunities = async () => {
@@ -488,8 +570,13 @@ const showAddDialog = () => {
     meter_id: null,
     consumption: 0,
     unit_price: 0,
-    amount: 0,
-    description: ''
+    receivable_amount: 0,
+    received_amount: 0,
+    received_date: '',
+    external_reference: '',
+    description: '',
+    correction_actor: '',
+    correction_reason: ''
   }
   dialogVisible.value = true
 }
@@ -497,14 +584,24 @@ const showAddDialog = () => {
 const showEditDialog = (row) => {
   isEdit.value = true
   editId.value = row.id
-  dialogTitle.value = '编辑收入记录'
-  formData.value = { ...row }
+  dialogTitle.value = '更正代收代付记录'
+  let currentUser = null
+  try { currentUser = JSON.parse(sessionStorage.getItem('current_user')) } catch { currentUser = null }
+  formData.value = {
+    ...row,
+    correction_actor: currentUser?.username || currentUser?.display_name || '',
+    correction_reason: ''
+  }
   dialogVisible.value = true
 }
 
 const handleSubmit = async () => {
   const valid = await formRef.value.validate()
   if (!valid) return
+  if (isEdit.value && (!formData.value.correction_actor || formData.value.correction_reason.trim().length < 4)) {
+    ElMessage.warning('请填写更正人和至少4个字符的更正原因')
+    return
+  }
 
   try {
     let result
@@ -550,12 +647,28 @@ const uploadedFile = ref(null)
 const importFormData = ref({
   community_name: ''
 })
+const recoveryMappingFields = [
+  { key: 'community_name', label: '小区名称', required: false },
+  { key: 'record_month', label: '费用月份', required: true },
+  { key: 'recovery_type', label: '代收类型', required: false },
+  { key: 'customer_name', label: '计费对象', required: false },
+  { key: 'meter_no', label: '电表编号', required: false },
+  { key: 'receivable_amount', label: '应收金额', required: false },
+  { key: 'received_amount', label: '实收金额', required: false },
+  { key: 'received_date', label: '回款日期', required: false },
+  { key: 'consumption', label: '用电量', required: false },
+  { key: 'unit_price', label: '单价', required: false },
+  { key: 'external_reference', label: '单据号', required: false },
+  { key: 'description', label: '备注', required: false }
+]
+const mappingState = ref({ required: false, columns: [], fields: {}, selectedSheet: '' })
 const previewData = ref({
   total: 0,
   valid: 0,
   invalid: 0,
   communities: {},
-  records: []
+  records: [],
+  batch_id: ''
 })
 const importResult = ref({
   success: 0,
@@ -566,18 +679,10 @@ const importResult = ref({
 const downloadTemplate = async () => {
   try {
     const response = await incomeApi.downloadTemplate()
-    // 创建下载链接
-    const url = window.URL.createObjectURL(new Blob([response]))
-    const link = document.createElement('a')
-    link.href = url
-    link.setAttribute('download', '收入数据导入模板.xlsx')
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
-    ElMessage.success('模板下载成功')
+    await downloadXlsx(response, '代收代付导入模板.xlsx')
+    ElMessage.success('已开始下载 Excel 模板，请在浏览器下载列表中打开')
   } catch (error) {
-    ElMessage.error('模板下载失败')
+    ElMessage.error(error.message || '模板下载失败')
   }
 }
 
@@ -585,13 +690,15 @@ const showImportDialog = () => {
   importStep.value = 0
   uploadedFile.value = null
   importFormData.value.community_name = ''
-  previewData.value = { total: 0, valid: 0, invalid: 0, communities: {}, records: [] }
+  mappingState.value = { required: false, columns: [], fields: {}, selectedSheet: '' }
+  previewData.value = { total: 0, valid: 0, invalid: 0, communities: {}, records: [], batch_id: '' }
   importResult.value = { success: 0, failed: 0, errors: [] }
   importDialogVisible.value = true
 }
 
 const handleFileChange = (file) => {
   uploadedFile.value = file.raw
+  mappingState.value = { required: false, columns: [], fields: {}, selectedSheet: '' }
 }
 
 const handlePreviewImport = async () => {
@@ -607,10 +714,15 @@ const handlePreviewImport = async () => {
     if (importFormData.value.community_name) {
       formData.append('community_name', importFormData.value.community_name.trim())
     }
+    if (mappingState.value.required) {
+      formData.append('mapping', JSON.stringify(mappingState.value.fields))
+      if (mappingState.value.selectedSheet) formData.append('sheet_name', mappingState.value.selectedSheet)
+    }
 
     const result = await incomeApi.previewExcelImport(formData)
 
     if (result.success) {
+      mappingState.value.required = false
       previewData.value = result.data
       importStep.value = 1
 
@@ -619,6 +731,14 @@ const handlePreviewImport = async () => {
       } else {
         ElMessage.success('数据验证通过，可以导入')
       }
+    } else if (result.mapping_required) {
+      mappingState.value = {
+        required: true,
+        columns: result.data?.columns || [],
+        fields: { ...(result.data?.suggested_mapping || {}) },
+        selectedSheet: result.data?.selected_sheet || ''
+      }
+      ElMessage.warning('请确认自定义表格字段映射后再次预览')
     } else {
       ElMessage.error(result.message || '文件解析失败')
     }
@@ -637,12 +757,14 @@ const handleConfirmImport = async () => {
     ElMessage.warning('没有有效数据可导入')
     return
   }
+  if (!previewData.value.batch_id) {
+    ElMessage.error('导入批次已失效，请重新上传')
+    return
+  }
 
   importLoading.value = true
   try {
-    const result = await incomeApi.importExcelData({
-      records: validRecords
-    })
+    const result = await incomeApi.importExcelData({ batch_id: previewData.value.batch_id })
 
     if (result.success) {
       importResult.value = result.results

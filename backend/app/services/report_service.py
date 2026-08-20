@@ -178,7 +178,9 @@ class ReportService:
 
             # 获取收入数据
             income_query = db.session.query(
-                func.sum(IncomeRecord.amount).label('total_income')
+                func.sum(
+                    func.coalesce(IncomeRecord.received_amount, IncomeRecord.amount)
+                ).label('total_income')
             ).filter(
                 IncomeRecord.record_date >= start_date,
                 IncomeRecord.record_date <= end_date

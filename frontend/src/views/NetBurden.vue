@@ -6,7 +6,7 @@
           <span>净负担分析（第三层分析）</span>
           <el-button type="primary" @click="$router.push('/income')">
             <el-icon><Money /></el-icon>
-            收入管理
+            代收代付管理
           </el-button>
         </div>
       </template>
@@ -64,8 +64,8 @@
         <el-col :span="6">
           <el-card shadow="hover" class="stat-card income-card">
             <el-statistic
-              title="总收入（向租户收取）"
-              :value="netBurdenData.summary?.total_income || 0"
+              title="本期应收"
+              :value="netBurdenData.summary?.total_receivable || 0"
               :precision="2"
               suffix="元"
             >
@@ -78,8 +78,8 @@
         <el-col :span="6">
           <el-card shadow="hover" class="stat-card burden-card">
             <el-statistic
-              title="净负担（物业实际承担）"
-              :value="netBurdenData.summary?.net_burden || 0"
+              title="本期实收"
+              :value="netBurdenData.summary?.total_received || 0"
               :precision="2"
               suffix="元"
             >
@@ -92,18 +92,36 @@
         <el-col :span="6">
           <el-card shadow="hover" class="stat-card rate-card">
             <el-statistic
-              title="回收率"
-              :value="netBurdenData.summary?.recovery_rate || 0"
+              title="未回款"
+              :value="netBurdenData.summary?.total_outstanding || 0"
               :precision="2"
-              suffix="%"
+              suffix="元"
             >
               <template #prefix>
                 <el-icon color="#409EFF"><TrendCharts /></el-icon>
               </template>
             </el-statistic>
             <div style="margin-top: 10px; font-size: 12px; color: #909399">
-              目标：≥ 90%
+              应收减实收，不能与物业净负担混淆
             </div>
+          </el-card>
+        </el-col>
+      </el-row>
+
+      <el-row :gutter="20" v-loading="loading" style="margin-bottom: 20px">
+        <el-col :span="8">
+          <el-card shadow="hover" class="stat-card burden-card">
+            <el-statistic title="净负担（供电成本－实收）" :value="netBurdenData.summary?.net_burden || 0" :precision="2" suffix="元" />
+          </el-card>
+        </el-col>
+        <el-col :span="8">
+          <el-card shadow="hover" class="stat-card rate-card">
+            <el-statistic title="应收回款率（实收÷应收）" :value="netBurdenData.summary?.collection_rate || 0" :precision="2" suffix="%" />
+          </el-card>
+        </el-col>
+        <el-col :span="8">
+          <el-card shadow="hover" class="stat-card rate-card">
+            <el-statistic title="成本回收率（实收÷供电成本）" :value="netBurdenData.summary?.recovery_rate || 0" :precision="2" suffix="%" />
           </el-card>
         </el-col>
       </el-row>
@@ -121,7 +139,7 @@
         <el-col :span="12">
           <el-card shadow="hover">
             <template #header>
-              <span>收入来源构成</span>
+              <span>实收来源构成</span>
             </template>
             <div ref="incomeBreakdownChartRef" style="height: 300px"></div>
           </el-card>
@@ -147,25 +165,31 @@
       <!-- 收入明细表 -->
       <el-card shadow="hover">
         <template #header>
-          <span>收入明细</span>
+          <span>代收代付回款明细</span>
         </template>
         <el-table :data="netBurdenData.income_breakdown" stripe>
-          <el-table-column prop="type" label="收入类型" width="200" />
-          <el-table-column prop="amount" label="金额（元）" align="right" width="150">
+          <el-table-column prop="type" label="类型" min-width="150" />
+          <el-table-column prop="receivable_amount" label="应收（元）" align="right" width="130">
+            <template #default="{ row }">{{ row.receivable_amount.toFixed(2) }}</template>
+          </el-table-column>
+          <el-table-column prop="received_amount" label="实收（元）" align="right" width="130">
             <template #default="{ row }">
-              <el-tag type="success">{{ row.amount.toFixed(2) }}</el-tag>
+              <el-tag type="success">{{ row.received_amount.toFixed(2) }}</el-tag>
             </template>
+          </el-table-column>
+          <el-table-column prop="outstanding_amount" label="未回款（元）" align="right" width="130">
+            <template #default="{ row }"><span class="outstanding">{{ row.outstanding_amount.toFixed(2) }}</span></template>
           </el-table-column>
           <el-table-column prop="count" label="记录数" align="center" width="100" />
           <el-table-column label="占比" align="center" width="120">
             <template #default="{ row }">
-              {{ ((row.amount / netBurdenData.summary?.total_income) * 100).toFixed(1) }}%
+              {{ row.receivable_amount > 0 ? ((row.received_amount / row.receivable_amount) * 100).toFixed(1) : '0.0' }}%
             </template>
           </el-table-column>
           <el-table-column label="进度条">
             <template #default="{ row }">
               <el-progress
-                :percentage="((row.amount / netBurdenData.summary?.total_income) * 100)"
+                :percentage="Math.min(row.receivable_amount > 0 ? ((row.received_amount / row.receivable_amount) * 100) : 0, 100)"
                 :stroke-width="12"
                 :color="'#67C23A'"
               />
@@ -185,10 +209,16 @@
             {{ row.total_cost.toFixed(2) }}
           </template>
         </el-table-column>
-        <el-table-column prop="total_income" label="总收入（元）" align="right" width="130">
+        <el-table-column prop="total_receivable" label="应收（元）" align="right" width="120">
+          <template #default="{ row }">{{ row.total_receivable.toFixed(2) }}</template>
+        </el-table-column>
+        <el-table-column prop="total_received" label="实收（元）" align="right" width="120">
           <template #default="{ row }">
-            {{ row.total_income.toFixed(2) }}
+            {{ row.total_received.toFixed(2) }}
           </template>
+        </el-table-column>
+        <el-table-column prop="total_outstanding" label="未回款（元）" align="right" width="120">
+          <template #default="{ row }">{{ row.total_outstanding.toFixed(2) }}</template>
         </el-table-column>
         <el-table-column prop="net_burden" label="净负担（元）" align="right" width="130" sortable>
           <template #default="{ row }">
@@ -203,6 +233,9 @@
               {{ row.recovery_rate.toFixed(1) }}%
             </el-tag>
           </template>
+        </el-table-column>
+        <el-table-column prop="collection_rate" label="应收回款率（%）" align="center" width="140" sortable>
+          <template #default="{ row }">{{ row.collection_rate.toFixed(1) }}%</template>
         </el-table-column>
         <el-table-column prop="area" label="建筑面积（㎡）" align="right" width="130" />
         <el-table-column prop="net_burden_per_sqm" label="单位面积净负担（元/㎡）" align="right" width="180" sortable>
@@ -361,7 +394,7 @@ const renderWaterfallChart = () => {
     },
     xAxis: {
       type: 'category',
-      data: ['总支出', '减：总收入', '净负担']
+      data: ['供电成本', '减：实收', '净负担']
     },
     yAxis: {
       type: 'value',
@@ -380,7 +413,7 @@ const renderWaterfallChart = () => {
             itemStyle: { color: '#F56C6C' }
           },
           {
-            value: -(summary.total_income || 0),
+            value: -(summary.total_received || 0),
             itemStyle: { color: '#67C23A' }
           },
           {
@@ -411,7 +444,7 @@ const renderIncomeBreakdownChart = () => {
 
   const data = netBurdenData.value.income_breakdown.map(item => ({
     name: item.type,
-    value: item.amount
+    value: item.received_amount
   }))
 
   const option = {
@@ -426,7 +459,7 @@ const renderIncomeBreakdownChart = () => {
     },
     series: [
       {
-        name: '收入来源',
+        name: '实收来源',
         type: 'pie',
         radius: ['40%', '70%'],
         avoidLabelOverlap: false,

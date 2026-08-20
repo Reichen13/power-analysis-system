@@ -4,16 +4,193 @@ from app import db
 from app.models import PowerRecord, Meter, Community
 import uuid
 import io
+import math
+from app.services.tabular_data_service import TabularDataService
 
 
 class ExcelImportService:
     """Excel导入服务"""
+
+    STANDARD_DATA_COLUMNS = {
+        '用户编号', '项目名称', '用电地址', '电量', '费用所属月份', '应收金额'
+    }
+    LEGACY_DATA_COLUMNS = {'电表编号', '记录日期', '用电量', '电费金额'}
+    POWER_BUREAU_COLUMNS = {'用户编号', '用电地址', '电量', '应收年月', '应收金额'}
+    CUSTOM_FIELD_ALIASES = {
+        'meter_no': ['用户编号', '电表编号', '户号', '用电户号'],
+        'community_name': ['项目名称', '小区名称', '小区', '项目'],
+        'location': ['用电地址', '电表位置', '安装位置', '地址'],
+        'record_month': ['费用所属月份', '应收年月', '记录日期', '月份', '账期'],
+        'consumption': ['电量', '用电量', '本月用电', '结算电量'],
+        'amount': ['应收金额', '电费金额', '金额', '电费'],
+        'previous_reading': ['上月示数', '上期示数', '起码'],
+        'current_reading': ['本月示数', '本期示数', '止码'],
+        'multiplier': ['倍率', '计量倍率'],
+        'billing_start': ['计费开始日期', '账期开始', '开始日期'],
+        'billing_end': ['计费结束日期', '账期结束', '结束日期'],
+        'peak_consumption': ['峰期电量', '峰电量', '峰期用电量'],
+        'valley_consumption': ['谷期电量', '谷电量', '谷期用电量'],
+    }
 
     @staticmethod
     def allowed_file(filename):
         """检查文件扩展名"""
         return '.' in filename and \
                filename.rsplit('.', 1)[1].lower() in {'xlsx', 'xls'}
+
+    @staticmethod
+    def normalize_meter_no(value):
+        """Keep meter numbers as text while removing spreadsheet numeric artifacts."""
+        if value is None or pd.isna(value):
+            return ''
+        if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+            return str(int(value))
+        text = str(value).strip()
+        return '' if text.lower() in {'nan', 'none', 'null'} else text
+
+    @staticmethod
+    def normalize_month(value):
+        """Normalize supported month/date values to the first day of the month."""
+        if value is None or pd.isna(value):
+            return pd.NaT
+        try:
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                numeric_text = str(int(value))
+                if len(numeric_text) == 6:
+                    parsed = datetime.strptime(numeric_text, '%Y%m')
+                    return pd.Timestamp(parsed.year, parsed.month, 1)
+            text = str(value).strip()
+            if len(text) == 6 and text.isdigit():
+                parsed = datetime.strptime(text, '%Y%m')
+            else:
+                parsed = pd.to_datetime(value)
+            return pd.Timestamp(parsed.year, parsed.month, 1)
+        except (TypeError, ValueError, OverflowError):
+            return pd.NaT
+
+    @staticmethod
+    def safe_row_number(value, fallback):
+        """Return a stable positive source row even when spreadsheets contain NaN."""
+        try:
+            if value is None or pd.isna(value):
+                return int(fallback)
+            row_number = int(value)
+            return row_number if row_number > 0 else int(fallback)
+        except (TypeError, ValueError, OverflowError):
+            return int(fallback)
+
+    @staticmethod
+    def normalize_date(value):
+        """Normalize an optional exact date without turning a missing value into NaT."""
+        if value is None:
+            return None
+        try:
+            if pd.isna(value):
+                return None
+            return pd.to_datetime(value).date()
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    @staticmethod
+    def optional_int(value):
+        try:
+            if value is None or pd.isna(value):
+                return None
+            return int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    @staticmethod
+    def _find_data_sheet(excel_file):
+        """Return the first recognized data sheet and ignore instruction sheets."""
+        for candidate in excel_file.sheet_names:
+            try:
+                columns = set(pd.read_excel(excel_file, sheet_name=candidate, nrows=2).columns)
+            except Exception:
+                continue
+            if (
+                ExcelImportService.STANDARD_DATA_COLUMNS.issubset(columns)
+                or ExcelImportService.LEGACY_DATA_COLUMNS.issubset(columns)
+                or ExcelImportService.POWER_BUREAU_COLUMNS.issubset(columns)
+            ):
+                return candidate
+        return None
+
+    @staticmethod
+    def inspect_custom_table(file_path, sheet_name=None):
+        return TabularDataService.inspect(
+            file_path,
+            ExcelImportService.CUSTOM_FIELD_ALIASES,
+            sheet_name=sheet_name,
+        )
+
+    @staticmethod
+    def parse_custom_table(file_path, mapping, community_name=None, sheet_name=None):
+        """Parse an explicitly mapped supplier/custom workbook or CSV."""
+        dataframe, selected_sheet, _ = TabularDataService.read_table(file_path, sheet_name)
+        mapping = mapping or {}
+        required = ['meter_no', 'record_month', 'consumption', 'amount']
+        missing_fields = [field for field in required if not mapping.get(field)]
+        if not mapping.get('community_name') and not str(community_name or '').strip():
+            missing_fields.append('community_name')
+        if missing_fields:
+            return {
+                'success': False,
+                'message': f'字段映射缺少必填项: {", ".join(missing_fields)}',
+                'mapping_required': True,
+            }
+
+        missing_columns = [
+            source_column
+            for source_column in mapping.values()
+            if source_column and source_column not in dataframe.columns
+        ]
+        if missing_columns:
+            return {
+                'success': False,
+                'message': f'映射列不存在: {", ".join(map(str, missing_columns))}',
+                'mapping_required': True,
+            }
+
+        def values(field_name, default=None):
+            source = mapping.get(field_name)
+            if source:
+                return dataframe[source]
+            return pd.Series([default] * len(dataframe), index=dataframe.index)
+
+        community_values = (
+            values('community_name')
+            if mapping.get('community_name')
+            else pd.Series([community_name] * len(dataframe), index=dataframe.index)
+        )
+        unified = pd.DataFrame({
+            '电表编号': values('meter_no').apply(ExcelImportService.normalize_meter_no),
+            '小区名称': community_values,
+            '电表位置': values('location', ''),
+            '上月示数': values('previous_reading'),
+            '本月示数': values('current_reading'),
+            '倍率': values('multiplier', 1),
+            '计费开始日期': values('billing_start'),
+            '计费结束日期': values('billing_end'),
+            '用电量': values('consumption'),
+            '峰期用电量': values('peak_consumption', 0),
+            '谷期用电量': values('valley_consumption', 0),
+            '记录日期': values('record_month').apply(ExcelImportService.normalize_month),
+            '电费金额': values('amount'),
+            '源Sheet': str(selected_sheet),
+            '源行号': range(2, len(dataframe) + 2),
+            '源原始数据': [row.to_dict() for _, row in dataframe.iterrows()],
+        })
+        preview = {
+            'total_rows': len(unified),
+            'columns': [str(column) for column in dataframe.columns],
+            'sample_data': unified.head(10).to_dict('records'),
+            'is_new_format': True,
+            'is_custom_mapping': True,
+            'source_sheet': str(selected_sheet),
+            'mapping': mapping,
+        }
+        return {'success': True, 'data': unified, 'preview': preview}
 
     @staticmethod
     def parse_excel(file_path, sheet_name=0, community_name=None):
@@ -34,14 +211,25 @@ class ExcelImportService:
             community_name: 小区名称（可选，对于没有项目名称列的格式，从此参数获取）
         """
         try:
-            # 检查是否需要读取所有Sheet
+            selected_sheet = sheet_name
             with pd.ExcelFile(file_path) as xl:
-                # 如果sheet_name是'all'或者文件有多个sheet且格式像供电局格式，则读取所有
-                if sheet_name == 'all' or ExcelImportService._is_multi_sheet_power_bureau_format(xl):
+                # Only combine sheets when at least two sheets are actual power-bureau data.
+                if ExcelImportService._is_multi_sheet_power_bureau_format(xl):
                     return ExcelImportService._parse_multi_sheet_excel(file_path, community_name)
 
+                # 'all' is retained as a backwards-compatible alias for auto detection.
+                if sheet_name in {'all', 'auto', None}:
+                    selected_sheet = ExcelImportService._find_data_sheet(xl)
+                    if selected_sheet is None:
+                        return {
+                            'success': False,
+                            'message': '未找到可识别的数据Sheet，请使用标准模板或配置字段映射'
+                        }
+
             # 单Sheet读取
-            df = pd.read_excel(file_path, sheet_name=sheet_name)
+            df = pd.read_excel(file_path, sheet_name=selected_sheet)
+            source_row_numbers = pd.Series(range(2, len(df) + 2), index=df.index)
+            source_raw_rows = [row.to_dict() for _, row in df.iterrows()]
 
             # 字段名映射：支持多种别名
             date_column_aliases = ['费用所属月份', '应收年月', '记录日期', '抄表日期', '日期']
@@ -127,14 +315,22 @@ class ExcelImportService:
 
                 # 转换为统一格式
                 df_unified = pd.DataFrame({
-                    '电表编号': df['用户编号'].astype(str),
+                    '电表编号': df['用户编号'].apply(ExcelImportService.normalize_meter_no),
                     '小区名称': community_name if community_name else '未指定小区',
                     '电表位置': df['用电地址'],
                     '上月示数': df.get('上月示数', 0),
                     '本月示数': df.get('本月示数', 0),
+                    '倍率': df.get('倍率', 1),
+                    '计费开始日期': df.get('计费开始日期', None),
+                    '计费结束日期': df.get('计费结束日期', None),
                     '用电量': df['电量'],
-                    '记录日期': pd.to_datetime(df['应收年月'].apply(parse_year_month)),
-                    '电费金额': df['应收金额']
+                    '峰期用电量': df.get('峰期电量', df.get('峰期用电量', 0)),
+                    '谷期用电量': df.get('谷期电量', df.get('谷期用电量', 0)),
+                    '记录日期': df['应收年月'].apply(ExcelImportService.normalize_month),
+                    '电费金额': df['应收金额'],
+                    '源Sheet': str(selected_sheet),
+                    '源行号': source_row_numbers,
+                    '源原始数据': source_raw_rows,
                 })
                 # 过滤掉日期解析失败的行
                 df_unified = df_unified.dropna(subset=['记录日期'])
@@ -142,19 +338,31 @@ class ExcelImportService:
             elif is_new_format:
                 # 转换为统一格式
                 df_unified = pd.DataFrame({
-                    '电表编号': df['用户编号'].astype(str),
+                    '电表编号': df['用户编号'].apply(ExcelImportService.normalize_meter_no),
                     '小区名称': df['项目名称'],
                     '电表位置': df['用电地址'],
                     '上月示数': df.get('上月示数', 0),
                     '本月示数': df.get('本月示数', 0),
+                    '倍率': df.get('倍率', 1),
+                    '计费开始日期': df.get('计费开始日期', None),
+                    '计费结束日期': df.get('计费结束日期', None),
                     '用电量': df['电量'],
-                    '记录日期': pd.to_datetime(df['费用所属月份']),
-                    '电费金额': df['应收金额']
+                    '峰期用电量': df.get('峰期电量', df.get('峰期用电量', 0)),
+                    '谷期用电量': df.get('谷期电量', df.get('谷期用电量', 0)),
+                    '记录日期': df['费用所属月份'].apply(ExcelImportService.normalize_month),
+                    '电费金额': df['应收金额'],
+                    '源Sheet': str(selected_sheet),
+                    '源行号': source_row_numbers,
+                    '源原始数据': source_raw_rows,
                 })
                 df = df_unified
             elif is_old_format:
-                # 旧格式保持不变
-                pass
+                df = df.copy()
+                df['电表编号'] = df['电表编号'].apply(ExcelImportService.normalize_meter_no)
+                df['记录日期'] = df['记录日期'].apply(ExcelImportService.normalize_month)
+                df['源Sheet'] = str(selected_sheet)
+                df['源行号'] = source_row_numbers
+                df['源原始数据'] = source_raw_rows
             else:
                 missing_new = [col for col in new_format_columns if col not in df.columns]
                 missing_old = [col for col in old_format_columns if col not in df.columns]
@@ -168,7 +376,8 @@ class ExcelImportService:
                 'total_rows': len(df),
                 'columns': df.columns.tolist(),
                 'sample_data': df.head(10).to_dict('records'),
-                'is_new_format': is_new_format
+                'is_new_format': is_new_format,
+                'source_sheet': str(selected_sheet),
             }
 
             return {'success': True, 'data': df, 'preview': preview}
@@ -177,7 +386,15 @@ class ExcelImportService:
             return {'success': False, 'message': f'解析Excel失败: {str(e)}'}
 
     @staticmethod
-    def import_power_records(df, community_id=None, validate_only=False, auto_create_meters=True):
+    def import_power_records(
+        df,
+        community_id=None,
+        validate_only=False,
+        auto_create_meters=True,
+        batch_id=None,
+        merge_primary_backup=False,
+        commit=True,
+    ):
         """
         导入用电记录（支持自动创建电表和小区，支持主备表合并）
 
@@ -198,13 +415,17 @@ class ExcelImportService:
                 'meters_created': 0,
                 'communities_created': 0,
                 'merged_records': 0,
+                'conflicts': 0,
+                'row_results': [],
                 'errors': []
             }
 
-            batch_id = str(uuid.uuid4())[:8]
+            batch_id = batch_id or str(uuid.uuid4())
 
-            # 预处理：识别和合并主备表数据
-            df = ExcelImportService._merge_primary_backup_meters(df, results)
+            # Automatic merging is disabled by default. Duplicate meter-month rows
+            # require an explicit relationship or manual conflict resolution.
+            if merge_primary_backup:
+                df = ExcelImportService._merge_primary_backup_meters(df, results)
 
             # 预处理：收集所有小区和电表信息
             community_cache = {}  # name -> id
@@ -223,11 +444,20 @@ class ExcelImportService:
 
             for index, row in df.iterrows():
                 try:
+                    source_row = ExcelImportService.safe_row_number(
+                        row.get('源行号'), index + 2
+                    )
+                    source_sheet = str(row.get('源Sheet', '') or '')
                     # 获取电表编号
-                    meter_no = str(row.get('电表编号', row.get('用户编号', ''))).strip()
+                    meter_no = ExcelImportService.normalize_meter_no(
+                        row.get('电表编号', row.get('用户编号', ''))
+                    )
                     if not meter_no:
                         results['failed'] += 1
-                        results['errors'].append(f'第{index+2}行: 电表编号为空')
+                        results['errors'].append(f'第{source_row}行: 电表编号为空')
+                        results['row_results'].append({
+                            'row_number': source_row, 'source_sheet': source_sheet, 'status': 'failed'
+                        })
                         continue
 
                     meter = meter_cache.get(meter_no)
@@ -252,7 +482,10 @@ class ExcelImportService:
 
                         if not comm_id:
                             results['failed'] += 1
-                            results['errors'].append(f'第{index+2}行: 无法确定小区')
+                            results['errors'].append(f'第{source_row}行: 无法确定小区')
+                            results['row_results'].append({
+                                'row_number': source_row, 'source_sheet': source_sheet, 'status': 'failed'
+                            })
                             continue
 
                         # 根据用电地址推断电表类型
@@ -279,12 +512,22 @@ class ExcelImportService:
 
                     elif not meter:
                         results['failed'] += 1
-                        results['errors'].append(f'第{index+2}行: 电表编号 {meter_no} 不存在')
+                        results['errors'].append(f'第{source_row}行: 电表编号 {meter_no} 不存在')
+                        results['row_results'].append({
+                            'row_number': source_row, 'source_sheet': source_sheet, 'status': 'failed'
+                        })
                         continue
 
                     # 解析日期
                     record_date_raw = row.get('记录日期', row.get('费用所属月份'))
-                    record_date = pd.to_datetime(record_date_raw)
+                    record_date = ExcelImportService.normalize_month(record_date_raw)
+                    if pd.isna(record_date):
+                        results['failed'] += 1
+                        results['errors'].append(f'第{source_row}行: 月份无法解析')
+                        results['row_results'].append({
+                            'row_number': source_row, 'source_sheet': source_sheet, 'status': 'failed'
+                        })
+                        continue
 
                     # 检查是否已存在
                     if not validate_only:
@@ -295,6 +538,13 @@ class ExcelImportService:
 
                         if existing:
                             results['skipped'] += 1
+                            results['conflicts'] += 1
+                            results['errors'].append(
+                                f'第{source_row}行: {meter_no} 在 {record_date.strftime("%Y-%m")} 已有记录，需走更正流程'
+                            )
+                            results['row_results'].append({
+                                'row_number': source_row, 'source_sheet': source_sheet, 'status': 'conflict'
+                            })
                             continue
 
                     # 验证数值
@@ -303,12 +553,18 @@ class ExcelImportService:
 
                     if consumption < 0 or amount < 0:
                         results['failed'] += 1
-                        results['errors'].append(f'第{index+2}行: 用电量或金额不能为负数')
+                        results['errors'].append(f'第{source_row}行: 用电量或金额不能为负数')
+                        results['row_results'].append({
+                            'row_number': source_row, 'source_sheet': source_sheet, 'status': 'failed'
+                        })
                         continue
 
                     # 如果只是验证，跳过实际导入
                     if validate_only:
                         results['success'] += 1
+                        results['row_results'].append({
+                            'row_number': source_row, 'source_sheet': source_sheet, 'status': 'valid'
+                        })
                         continue
 
                     # 创建记录
@@ -319,18 +575,50 @@ class ExcelImportService:
                         amount=amount,
                         peak_consumption=float(row.get('峰期用电量', 0) or 0),
                         valley_consumption=float(row.get('谷期用电量', 0) or 0),
+                        previous_reading=(
+                            float(row.get('上月示数'))
+                            if row.get('上月示数') is not None and not pd.isna(row.get('上月示数'))
+                            else None
+                        ),
+                        current_reading=(
+                            float(row.get('本月示数'))
+                            if row.get('本月示数') is not None and not pd.isna(row.get('本月示数'))
+                            else None
+                        ),
+                        meter_multiplier=float(row.get('倍率', 1) or 1),
+                        billing_period_start=ExcelImportService.normalize_date(row.get('计费开始日期')),
+                        billing_period_end=ExcelImportService.normalize_date(row.get('计费结束日期')),
+                        quality_status=str(row.get('质量状态', 'valid') or 'valid'),
+                        quality_notes=str(row.get('质量说明', '') or '') or None,
+                        source_row_id=ExcelImportService.optional_int(row.get('源审计行ID')),
+                        source_sheet=source_sheet or None,
+                        source_row_number=source_row,
                         import_batch=batch_id
                     )
 
                     db.session.add(record)
+                    db.session.flush()
                     results['success'] += 1
+                    results['row_results'].append({
+                        'row_number': source_row,
+                        'source_sheet': source_sheet,
+                        'status': 'imported',
+                        'target_id': record.id,
+                    })
 
                 except Exception as e:
                     results['failed'] += 1
-                    results['errors'].append(f'第{index+2}行: {str(e)}')
+                    source_row = ExcelImportService.safe_row_number(
+                        row.get('源行号'), index + 2
+                    )
+                    source_sheet = str(row.get('源Sheet', '') or '')
+                    results['errors'].append(f'第{source_row}行: {str(e)}')
+                    results['row_results'].append({
+                        'row_number': source_row, 'source_sheet': source_sheet, 'status': 'failed'
+                    })
 
             # 提交事务
-            if not validate_only:
+            if not validate_only and commit:
                 db.session.commit()
 
             return {
@@ -350,17 +638,15 @@ class ExcelImportService:
         特征：多个Sheet，Sheet名称为数字格式（如25.1, 25.2），包含供电单位、应收年月等字段
         """
         try:
-            # 至少有3个sheet
-            if len(excel_file.sheet_names) < 3:
+            if len(excel_file.sheet_names) < 2:
                 return False
 
-            # 检查第一个sheet的列名
-            first_sheet = pd.read_excel(excel_file, sheet_name=0, nrows=1)
-            power_bureau_indicators = ['供电单位', '应收年月', '用户名称']
-
-            # 如果包含这些特征列，认为是供电局格式
-            has_indicators = sum(1 for col in power_bureau_indicators if col in first_sheet.columns)
-            return has_indicators >= 2
+            matching_sheets = 0
+            for sheet_name in excel_file.sheet_names:
+                columns = set(pd.read_excel(excel_file, sheet_name=sheet_name, nrows=1).columns)
+                if ExcelImportService.POWER_BUREAU_COLUMNS.issubset(columns):
+                    matching_sheets += 1
+            return matching_sheets >= 2
 
         except:
             return False
@@ -438,14 +724,22 @@ class ExcelImportService:
                                 sheet_community = str(comm_values[0])
 
                         df_unified = pd.DataFrame({
-                            '电表编号': df_sheet['用户编号'].astype(str),
+                            '电表编号': df_sheet['用户编号'].apply(ExcelImportService.normalize_meter_no),
                             '小区名称': sheet_community,
                             '电表位置': df_sheet['用电地址'],
                             '上月示数': df_sheet.get('上月示数', 0),
                             '本月示数': df_sheet.get('本月示数', 0),
+                            '倍率': df_sheet.get('倍率', 1),
+                            '计费开始日期': df_sheet.get('计费开始日期', None),
+                            '计费结束日期': df_sheet.get('计费结束日期', None),
                             '用电量': df_sheet['电量'],
-                            '记录日期': pd.to_datetime(df_sheet['应收年月'].apply(parse_year_month)),
-                            '电费金额': df_sheet['应收金额']
+                            '峰期用电量': df_sheet.get('峰期电量', df_sheet.get('峰期用电量', 0)),
+                            '谷期用电量': df_sheet.get('谷期电量', df_sheet.get('谷期用电量', 0)),
+                            '记录日期': df_sheet['应收年月'].apply(ExcelImportService.normalize_month),
+                            '电费金额': df_sheet['应收金额'],
+                            '源Sheet': str(sheet_name),
+                            '源行号': range(2, len(df_sheet) + 2),
+                            '源原始数据': [row.to_dict() for _, row in df_sheet.iterrows()],
                         })
                         df_unified = df_unified.dropna(subset=['记录日期'])
                         all_data.append(df_unified)
@@ -641,12 +935,17 @@ class ExcelImportService:
     def get_import_template():
         """生成导入模板（新格式，包含主备表示例）"""
         template_data = {
-            '用户编号': ['3203006241468', '3203006241468', '3203006241472', '3203006241473'],
+            '用户编号': ['3203006241468', '3203006241469', '3203006241472', '3203006241473'],
             '项目名称': ['示例小区', '示例小区', '示例小区', '示例小区'],
             '用电地址': ['1号楼配电间(电梯主)', '1号楼配电间(电梯备)', '2号楼配电间(照明)', '3号楼水泵房(主供)'],
             '上月示数': [5487.34, 0, 830.91, 2156.78],
             '本月示数': [5576.24, 0, 851.99, 2198.45],
+            '倍率': [1, 1, 1, 1],
+            '计费开始日期': ['2023-12-01', '2023-12-01', '2023-12-01', '2023-12-01'],
+            '计费结束日期': ['2023-12-31', '2023-12-31', '2023-12-31', '2023-12-31'],
             '电量': [88.90, 0, 21.08, 41.67],
+            '峰期电量': [40.0, 0, 10.0, 18.0],
+            '谷期电量': [20.0, 0, 5.0, 9.0],
             '费用所属月份': ['2024-01-01', '2024-01-01', '2024-01-01', '2024-01-01'],
             '应收金额': [48.73, 0, 11.56, 22.85]
         }
@@ -664,14 +963,23 @@ class ExcelImportService:
 
             # 添加说明sheet
             instructions = pd.DataFrame({
-                '字段名': ['用户编号', '项目名称', '用电地址', '上月示数', '本月示数', '电量', '费用所属月份', '应收金额'],
+                '字段名': [
+                    '用户编号', '项目名称', '用电地址', '上月示数', '本月示数', '倍率',
+                    '计费开始日期', '计费结束日期', '电量', '峰期电量', '谷期电量',
+                    '费用所属月份', '应收金额'
+                ],
                 '说明': [
                     '电表编号（必填）',
                     '小区名称（必填，系统会自动创建不存在的小区）',
                     '电表安装位置（必填，系统会根据位置自动推断电表类型）',
                     '上月电表读数（选填）',
                     '本月电表读数（选填）',
+                    '计量倍率，默认为1（选填）',
+                    '本账期开始日期（选填）',
+                    '本账期结束日期（选填）',
                     '本月用电量，单位kWh（必填）',
+                    '峰期用电量，单位kWh（选填）',
+                    '谷期用电量，单位kWh（选填）',
                     '费用所属月份，格式：2024-01-01（必填）',
                     '电费金额，单位元（必填）'
                 ],
@@ -681,22 +989,17 @@ class ExcelImportService:
                     '1号负一层配电间(电梯主)',
                     '5487.34',
                     '5576.24',
+                    '1',
+                    '2023-12-01',
+                    '2023-12-31',
                     '88.90',
+                    '40.00',
+                    '20.00',
                     '2024-01-01',
                     '48.73'
                 ]
             })
             instructions.to_excel(writer, index=False, sheet_name='填写说明')
-
-            # 添加主备表说明sheet
-            primary_backup_info = pd.DataFrame({
-                '功能': ['主备表自动合并'],
-                '说明': ['系统会自动识别相同电表编号但地址中包含主/备字样的记录，并将用电量和电费进行合并'],
-                '识别关键词': ['主表关键词：主、主表、主供、主线\n备表关键词：备、备表、备供、备用、备线'],
-                '合并规则': ['1. 相同电表编号 + 相同记录日期\n2. 地址中包含主/备关键词\n3. 用电量和电费自动求和\n4. 位置信息合并并标注"(主备合并)"'],
-                '示例': ['电表编号：3203006241468\n地址1：1号楼配电间(电梯主) 用电量：88.90\n地址2：1号楼配电间(电梯备) 用电量：0\n合并后：1号楼配电间(电梯主备合并) 用电量：88.90']
-            })
-            primary_backup_info.to_excel(writer, index=False, sheet_name='主备表说明')
 
         output.seek(0)
         return output.getvalue()

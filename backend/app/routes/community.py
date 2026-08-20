@@ -1,6 +1,7 @@
 from flask import Blueprint, request, jsonify
 from app import db
 from app.models import Community
+from app.services.access_control_service import AccessControlService
 from app.utils.pagination import get_pagination_params, paginate_query
 
 bp = Blueprint('community', __name__)
@@ -11,7 +12,7 @@ def list_communities():
     """获取小区列表（支持分页）"""
     building_type = request.args.get('building_type')
 
-    query = Community.query
+    query = AccessControlService.apply_community_scope(Community.query, Community.id)
 
     if building_type:
         query = query.filter_by(building_type=building_type)
@@ -34,6 +35,8 @@ def list_communities():
 @bp.route('/<int:community_id>', methods=['GET'])
 def get_community(community_id):
     """获取单个小区信息"""
+    if not AccessControlService.can_access_community(community_id):
+        return jsonify({'success': False, 'message': '无权访问该小区'}), 403
     community = Community.query.get(community_id)
     if not community:
         return jsonify({'success': False, 'message': '小区不存在'}), 404

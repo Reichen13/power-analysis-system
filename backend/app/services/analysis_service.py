@@ -3,7 +3,15 @@ from datetime import datetime, timedelta
 from dateutil.relativedelta import relativedelta
 import numpy as np
 from app import db
-from app.models import PowerRecord, Meter, Community, IncomeRecord
+from app.models import (
+    Community,
+    IncomeRecord,
+    LogicalLine,
+    Meter,
+    PowerRecord,
+    SupplyGroup,
+    SupplyGroupMeter,
+)
 from config import Config
 from app.services.anomaly_detection_service import AnomalyDetectionService
 
@@ -1037,33 +1045,53 @@ class AnalysisService:
                 meter_data[r.meter_id]['monthly_amounts'][month_str] += amount
                 meter_data[r.meter_id]['total_amount'] += amount
 
-        # 合并主备供（基于用电地址进行逻辑分组）
+        # 只按显式供电组合汇总，不再用地址中的“主/备”文字猜测关系。
+        memberships = SupplyGroupMeter.query.join(SupplyGroup).filter(
+            SupplyGroup.community_id == community_id
+        ).all()
+        membership_by_meter = {item.meter_id: item for item in memberships}
+        standalone_lines = {
+            line.standalone_meter_id: line
+            for line in LogicalLine.query.filter_by(community_id=community_id).all()
+            if line.standalone_meter_id
+        }
         grouped_rows = {}
-        for m_id, info in meter_data.items():
-            # 这里的逻辑：如果地址相同，则认为是同一个计量单元（或者按照用户需求对包含“主/备”的地址进行归一化）
-            # 梅里花苑的数据中已经包含“（主备供）”字样，如果还有分开的，这里会进行二次汇总
-            location = info['location']
-            # 将“XXX(主)”和“XXX(备)”归一化为“XXX”
-            base_location = location.replace('（主供）', '').replace('（备供）', '').replace('(主)', '').replace('(备)', '').strip()
-            
-            if base_location not in grouped_rows:
-                grouped_rows[base_location] = {
-                    'meter_no': info['meter_no'],
-                    'location': base_location,
-                    'meter_type': info['meter_type'],
+        for meter_id, info in meter_data.items():
+            membership = membership_by_meter.get(meter_id)
+            standalone_line = standalone_lines.get(meter_id)
+            if membership:
+                group = membership.supply_group
+                key = ('supply_group', group.id)
+                row_name = group.line.name if group.line else group.name
+                row_type = '主备供电组合'
+                source_type = 'supply_group'
+            elif standalone_line:
+                key = ('logical_line', standalone_line.id)
+                row_name = standalone_line.name
+                row_type = info['meter_type']
+                source_type = 'standalone_meter'
+            else:
+                key = ('physical_meter', meter_id)
+                row_name = info['location'] or info['meter_no']
+                row_type = info['meter_type']
+                source_type = 'unmapped_physical_meter'
+            if key not in grouped_rows:
+                grouped_rows[key] = {
+                    'meter_no': '',
+                    'location': row_name,
+                    'meter_type': row_type,
+                    'source_type': source_type,
+                    'physical_meters': [],
                     'monthly_amounts': {m: 0 for m in sorted_months},
-                    'total_amount': 0
+                    'total_amount': 0,
                 }
-            
-            # 累加月份数据
-            for m, amt in info['monthly_amounts'].items():
-                grouped_rows[base_location]['monthly_amounts'][m] += amt
-            
-            grouped_rows[base_location]['total_amount'] += info['total_amount']
-            
-            # 如果编号尚未包含，则添加
-            if info['meter_no'] not in grouped_rows[base_location]['meter_no']:
-                grouped_rows[base_location]['meter_no'] += f", {info['meter_no']}"
+            row = grouped_rows[key]
+            if info['meter_no'] not in row['physical_meters']:
+                row['physical_meters'].append(info['meter_no'])
+                row['meter_no'] = ', '.join(row['physical_meters'])
+            for month_name, amount in info['monthly_amounts'].items():
+                row['monthly_amounts'][month_name] += amount
+            row['total_amount'] += info['total_amount']
 
         final_rows = list(grouped_rows.values())
         final_rows.sort(key=lambda x: x['location'])
@@ -1072,7 +1100,8 @@ class AnalysisService:
             'success': True,
             'community_name': community.name,
             'months': sorted_months,
-            'rows': final_rows
+            'rows': final_rows,
+            'grouping_policy': '仅按已登记供电组合合计；物理电表明细保留，未登记关系不按地址文字猜测',
         }
 
 

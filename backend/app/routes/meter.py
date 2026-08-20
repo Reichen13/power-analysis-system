@@ -1,9 +1,66 @@
 from flask import Blueprint, request, jsonify
 from app import db
 from app.models import Meter, Community
+from app.services.access_control_service import AccessControlService
 from app.utils.pagination import get_pagination_params, paginate_query
 
 bp = Blueprint('meter', __name__)
+
+METER_ROLES = {'boundary', 'submeter', 'standalone'}
+TAG_FIELDS = {
+    'area_tag', 'control_mode', 'cost_attribute', 'importance_level',
+    'responsible_person', 'maintenance_cycle', 'circuit_name', 'equipment_name',
+}
+
+
+def _validate_parent(parent_meter_id, community_id, meter_id=None):
+    if parent_meter_id in (None, ''):
+        return None, None
+    try:
+        parent_meter_id = int(parent_meter_id)
+    except (TypeError, ValueError):
+        return None, '上级电表ID无效'
+    if meter_id and parent_meter_id == meter_id:
+        return None, '电表不能把自己设为上级电表'
+    parent = db.session.get(Meter, parent_meter_id)
+    if not parent:
+        return None, '上级电表不存在'
+    if parent.community_id != community_id:
+        return None, '上级电表必须属于同一小区'
+
+    # 防止 A -> B -> A 形成拓扑环路。
+    seen = {meter_id} if meter_id else set()
+    cursor = parent
+    while cursor:
+        if cursor.id in seen:
+            return None, '电表上下级关系不能形成环路'
+        seen.add(cursor.id)
+        cursor = cursor.parent_meter
+    return parent, None
+
+
+def _apply_meter_fields(meter, data, community_id, meter_id=None):
+    role = data.get('meter_role', meter.meter_role or 'standalone')
+    if role not in METER_ROLES:
+        raise ValueError('计量角色必须为 boundary、submeter 或 standalone')
+
+    requested_parent_id = data.get('parent_meter_id', meter.parent_meter_id)
+    parent, parent_error = _validate_parent(requested_parent_id, community_id, meter_id)
+    if parent_error:
+        raise ValueError(parent_error)
+    if role == 'boundary' and parent:
+        raise ValueError('供电边界表不能再设置上级电表')
+    if parent and role == 'standalone':
+        role = 'submeter'
+
+    meter.meter_role = role
+    meter.parent_meter_id = parent.id if parent else None
+    if 'function_tags' in data:
+        tags = data.get('function_tags') or []
+        meter.function_tags = ','.join(tags) if isinstance(tags, list) else str(tags)
+    for field in TAG_FIELDS:
+        if field in data:
+            setattr(meter, field, str(data.get(field) or '').strip() or None)
 
 
 @bp.route('/', methods=['GET'])
@@ -13,7 +70,9 @@ def list_meters():
     meter_type = request.args.get('meter_type')
     is_active = request.args.get('is_active', type=bool)
 
-    query = Meter.query
+    if community_id and not AccessControlService.can_access_community(community_id):
+        return jsonify({'success': False, 'message': '无权访问该小区'}), 403
+    query = AccessControlService.apply_community_scope(Meter.query, Meter.community_id)
 
     if community_id:
         query = query.filter_by(community_id=community_id)
@@ -37,12 +96,41 @@ def list_meters():
     })
 
 
+@bp.route('/options', methods=['GET'])
+def meter_options():
+    """返回拓扑选择所需的精简电表清单，不受列表分页影响。"""
+    community_id = request.args.get('community_id', type=int)
+    if community_id and not AccessControlService.can_access_community(community_id):
+        return jsonify({'success': False, 'message': '无权访问该小区'}), 403
+    query = AccessControlService.apply_community_scope(
+        Meter.query.filter_by(is_active=True), Meter.community_id
+    )
+    if community_id:
+        query = query.filter_by(community_id=community_id)
+    meters = query.order_by(Meter.community_id, Meter.meter_no).all()
+    return jsonify({
+        'success': True,
+        'data': [
+            {
+                'id': meter.id,
+                'meter_no': meter.meter_no,
+                'community_id': meter.community_id,
+                'meter_role': meter.meter_role or 'standalone',
+                'circuit_name': meter.circuit_name,
+            }
+            for meter in meters
+        ]
+    })
+
+
 @bp.route('/<int:meter_id>', methods=['GET'])
 def get_meter(meter_id):
     """获取单个电表信息"""
     meter = Meter.query.get(meter_id)
     if not meter:
         return jsonify({'success': False, 'message': '电表不存在'}), 404
+    if not AccessControlService.can_access_community(meter.community_id):
+        return jsonify({'success': False, 'message': '无权访问该电表所属小区'}), 403
 
     return jsonify({
         'success': True,
@@ -53,7 +141,7 @@ def get_meter(meter_id):
 @bp.route('/', methods=['POST'])
 def create_meter():
     """创建电表"""
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
 
     # 验证必需字段
     required_fields = ['meter_no', 'community_id', 'meter_type']
@@ -81,6 +169,8 @@ def create_meter():
             is_active=data.get('is_active', True)
         )
 
+        _apply_meter_fields(meter, data, int(data['community_id']))
+
         db.session.add(meter)
         db.session.commit()
 
@@ -90,6 +180,9 @@ def create_meter():
             'data': meter.to_dict()
         }), 201
 
+    except ValueError as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'success': False, 'message': str(e)}), 500
@@ -102,11 +195,16 @@ def update_meter(meter_id):
     if not meter:
         return jsonify({'success': False, 'message': '电表不存在'}), 404
 
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
 
     try:
         # 基础字段
         if 'meter_no' in data:
+            duplicate = Meter.query.filter(
+                Meter.meter_no == data['meter_no'], Meter.id != meter_id
+            ).first()
+            if duplicate:
+                return jsonify({'success': False, 'message': '电表编号已存在'}), 400
             meter.meter_no = data['meter_no']
         if 'meter_type' in data:
             meter.meter_type = data['meter_type']
@@ -120,25 +218,11 @@ def update_meter(meter_id):
             community = Community.query.get(data['community_id'])
             if not community:
                 return jsonify({'success': False, 'message': '小区不存在'}), 400
+            if meter.child_meters.count() and meter.community_id != data['community_id']:
+                return jsonify({'success': False, 'message': '存在下级电表时不能变更所属小区'}), 400
             meter.community_id = data['community_id']
 
-        # 精细化标签字段
-        if 'function_tags' in data:
-            tags = data['function_tags']
-            # 兼容数组和逗号分隔字符串两种格式
-            meter.function_tags = ','.join(tags) if isinstance(tags, list) else tags
-        if 'area_tag' in data:
-            meter.area_tag = data['area_tag']
-        if 'control_mode' in data:
-            meter.control_mode = data['control_mode']
-        if 'cost_attribute' in data:
-            meter.cost_attribute = data['cost_attribute']
-        if 'importance_level' in data:
-            meter.importance_level = data['importance_level']
-        if 'responsible_person' in data:
-            meter.responsible_person = data['responsible_person']
-        if 'maintenance_cycle' in data:
-            meter.maintenance_cycle = data['maintenance_cycle']
+        _apply_meter_fields(meter, data, meter.community_id, meter_id)
 
         db.session.commit()
 
@@ -148,6 +232,9 @@ def update_meter(meter_id):
             'data': meter.to_dict()
         })
 
+    except ValueError as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'success': False, 'message': str(e)}), 500
@@ -180,6 +267,10 @@ def delete_meter(meter_id):
     meter = Meter.query.get(meter_id)
     if not meter:
         return jsonify({'success': False, 'message': '电表不存在'}), 404
+    if not AccessControlService.can_access_community(meter.community_id):
+        return jsonify({'success': False, 'message': '无权访问该电表所属小区'}), 403
+    if meter.child_meters.count():
+        return jsonify({'success': False, 'message': '请先解除下级电表关系后再删除'}), 409
 
     try:
         db.session.delete(meter)
@@ -234,6 +325,8 @@ def create_meters_batch():
                     location=item.get('location', ''),
                     description=item.get('description', '')
                 )
+
+                _apply_meter_fields(meter, item, int(item['community_id']))
 
                 db.session.add(meter)
                 results['success'] += 1
